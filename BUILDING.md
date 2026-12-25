@@ -25,7 +25,7 @@ What the workflow does:
 1. Checks out the repository.
 2. Installs Java 17 (Temurin).
 3. Installs Rust stable with the `aarch64-linux-android` and `x86_64-linux-android` targets.
-4. Sets up the Android SDK and installs platform 35, build-tools 35.0.0 and NDK 27.2.12479018.
+4. Installs the Android command-line tools, platform 35, build-tools 35.0.0 and NDK 27.2.12479018.
 5. Runs the five host gameplay tests: `cargo test --test gameplay`.
 6. Runs `./build-android.sh` to make `dist/Aetheria-rust.apk`.
 7. Uploads the APK as a workflow artifact.

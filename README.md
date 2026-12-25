@@ -33,8 +33,8 @@ Make your own key before you publish the app.
 4. When the run is green, download the APK from **Artifacts** or from the Releases page.
 
 The workflow is [`.github/workflows/android.yml`](.github/workflows/android.yml). It installs Java 17, Rust with
-the Android targets, Android platform 35, build-tools 35.0.0 and NDK 27.2.12479018. Then it runs the host tests,
-runs `./build-android.sh`, uploads the APK artifact and attaches the APK to the release.
+the Android targets, the Android command-line tools, platform 35, build-tools 35.0.0 and NDK 27.2.12479018.
+Then it runs the host tests, runs `./build-android.sh`, uploads the APK artifact and attaches the APK to the release.
 
 To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.md).
 
