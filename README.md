@@ -1,2 +1,129 @@
-# aetheria-rust
-Native Rust remake of AETHERIA for Android - source, build steps, GitHub Actions workflow and signed APK releases.
+# AETHERIA - native Rust for Android
+
+This is a native Rust remake of the AETHERIA game in `orig.html`.
+It runs on Android as one native library, with `NativeActivity`, EGL and OpenGL ES 2.0.
+There is no Gradle project, no Java code, no browser, no game engine and no third-party Rust crate.
+
+## Download
+
+- **APK (direct download):** <https://github.com/fairyytalee11-bot/aetheria-rust/releases/latest/download/Aetheria-rust.apk>
+- **All releases:** <https://github.com/fairyytalee11-bot/aetheria-rust/releases>
+- **Build workflow runs:** <https://github.com/fairyytalee11-bot/aetheria-rust/actions>
+- **Full build steps:** [BUILDING.md](BUILDING.md)
+- **Latest build artifact:** open the newest run on the Actions page and download `Aetheria-rust-apk` under **Artifacts**.
+
+The APK is about 0.7 MB and is signed with a development key.
+
+## Install and play
+
+1. Download `Aetheria-rust.apk` from the link above on an Android phone (Android 8.0 or newer, arm64).
+2. Allow installs from unknown sources for the browser or file manager you use.
+3. Open the APK and install it. The launcher name is **AETHERIA**.
+4. Tap **ENTER WORLD**. To keep a run, rest at a waystone or use **SAVE GAME** in the pause menu.
+
+The APK contains `arm64-v8a` for phones and `x86_64` for emulators and x86 tablets.
+The development signing key is generated at `build/aetheria-dev.keystore` (password `aetheria`).
+Make your own key before you publish the app.
+
+## Build on GitHub (no setup on your PC)
+
+1. Open <https://github.com/fairyytalee11-bot/aetheria-rust/actions>.
+2. Select **Build Android APK**.
+3. Click **Run workflow** and confirm. Every push to `main` and every published release also runs the build.
+4. When the run is green, download the APK from **Artifacts** or from the Releases page.
+
+The workflow is [`.github/workflows/android.yml`](.github/workflows/android.yml). It installs Java 17, Rust with
+the Android targets, Android platform 35, build-tools 35.0.0 and NDK 27.2.12479018. Then it runs the host tests,
+runs `./build-android.sh`, uploads the APK artifact and attaches the APK to the release.
+
+To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.md).
+
+## What the game contains
+
+- A procedural open world from the original noise, height, biome, site and landmark functions.
+  Dawnrest is at the same place. Other settlements, waystones, camps and ruins are generated.
+- Dawnrest village with Elder Maren, a five-kill Gloomtusk quest and a reward.
+- Third-person movement, camera drag, sprint, jump, dodge, melee combo, flight and magic.
+- Five elements: Fire, Earth, Frost, Storm and Strength. Each has its own skill and cooldown.
+- Open-world enemies (raiders, brutes and wisps), loot, potions, gold, experience, levels 1-40 and ranks E-S.
+- Waystones that heal and save. The game saves when you rest, use Save Game, or leave the app.
+- Day and night sky, fog, water, animated trees, grass and sky islands.
+- A touch HUD: stats, potions, minimap, quest line, toasts, banners, pause menu, dialogue card and title screen.
+- All text and icons are drawn as geometry with a built-in stroke font. No font or image assets are needed.
+
+### Controls
+
+| Action | Touch |
+| --- | --- |
+| Move | Left joystick |
+| Look | Drag anywhere on the scene |
+| Attack | Tap or hold ATTACK for a four-hit combo |
+| Jump | JUMP (also rises while flying) |
+| Dodge | DODGE |
+| Skill | SKILL (spends mana, then a cooldown) |
+| Fly | FLY toggles flight. Look up or down and push the joystick to climb or dive |
+| Sprint | SPRINT toggles fast movement |
+| Element | ELEMENT cycles the five elements |
+| Potion | POTION chip in the top-left panel |
+| Interact | Gold prompt at the bottom center |
+| Pause | Pause button at top right, or the system Back button |
+
+## What is not included
+
+- **No audio.** The original music and sound effects are not ported.
+- **Not a line-for-line port.** `orig.html` is about 660 KB of Three.js code with many bespoke assets and scenes.
+  The Rust version rebuilds the core open-world loop with its own low-poly models and handwritten UI.
+  Exact models, animations, effects, enemy rosters, text and quest chains from the web version are not all present.
+- Only touch is supported. There is no keyboard, gamepad or mouse mapping.
+- The only settings are in the pause menu (save, time of day, quit).
+
+## How it was checked
+
+- `cargo test --test gameplay` passes 5 host tests: world mesh validity; title, new world, joystick, jump and
+  flight; dialogue, quest accept, reward, waystone rest, save file round trip, pause and quit; combat, element
+  switch, skill and potion; and death returning to the waypoint.
+- `./build-android.sh` compiles both ABIs and produces a signed APK. `apksigner verify` reports valid v2 and v3
+  signatures. `zipalign -c -P 16` passes. `aapt2 dump badging` shows the expected package, label, icon,
+  SDK levels, GLES 2.0 feature and both native ABIs.
+- The UI layout was reviewed on the host with a CPU triangle rasterizer that draws the same `UiBatch` triangles
+  as the OpenGL ES path. It is a layout check, not a device capture. You can make the same preview images with
+  the helper commands below.
+- **Not run on a physical Android device.** The build sandbox has no KVM. A software-emulated Android 11 image
+  (`-accel off`) booted far enough to start `system_server`, but the watchdog restarted it before an APK install
+  could finish. So the EGL/GLES rendering, touch input, lifecycle callbacks and file saving on a real device are
+  **unverified**. Please test on a phone and report what you see on the Issues page.
+
+## Host helper commands
+
+```bash
+cargo run --bin aetheria-sim                    # short game loop smoke run
+cargo test --test gameplay                      # gameplay tests
+cargo run --bin ui_preview -- game out.ppm 900 420
+python3 tools/ppm2png.py out.ppm                # make out.png without extra Python packages
+```
+
+## Project layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/world.rs` | Noise, terrain, biomes, sites, Dawnrest, landmarks, sky palette, chunk meshes, colliders |
+| `src/game.rs` | Game state, physics, combat, AI, quest, loot, skills, input, saving |
+| `src/hud.rs` | Title, HUD, minimap, pause, dialogue, banners and sky drawing |
+| `src/ui.rs`, `src/font.rs` | Triangle UI batch, panels, buttons, bars and the vector stroke font |
+| `src/mesh.rs` | Small indexed mesh builder for low-poly world and character models |
+| `src/math.rs` | Vectors, 4x4 matrices and easing helpers |
+| `src/render.rs` (Android only) | OpenGL ES 2.0 renderer, shaders, chunk streaming, dynamic models |
+| `src/android.rs` (Android only) | NativeActivity callbacks, EGL setup, input, game thread |
+| `src/bin/sim.rs`, `src/bin/ui_preview.rs` | Host smoke test and CPU UI preview |
+| `tests/gameplay.rs` | Host gameplay tests driven through the touch input path |
+| `build-android.sh`, `AndroidManifest.xml`, `res/` | APK build script, manifest and vector icon |
+| `.github/workflows/android.yml` | GitHub Actions build, test, artifact and release workflow |
+| `BUILDING.md` | Full build steps for GitHub Actions and for a local Linux machine |
+
+### Threading on Android
+
+`ANativeActivity_onCreate` writes the framework's callback table and returns at once, so the Java main thread
+stays responsive. The callbacks only update shared state under a mutex. A separate game thread owns the EGL
+context, drains the input queue, updates the game and renders. When the window is destroyed, the callback waits
+until that thread has released the surface and window. When the activity is destroyed, it waits for the thread
+to exit before the library is unloaded.
