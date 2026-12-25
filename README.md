@@ -22,7 +22,8 @@ The APK is about 0.7 MB and is signed with a development key.
 4. Tap **ENTER WORLD**. To keep a run, rest at a waystone or use **SAVE GAME** in the pause menu.
 
 The APK contains `arm64-v8a` for phones and `x86_64` for emulators and x86 tablets.
-The development signing key is generated at `build/aetheria-dev.keystore` (password `aetheria`).
+The build uses the development signing key in `signing/aetheria-dev.keystore` (password `aetheria`), copied to
+`build/aetheria-dev.keystore`. Keep this file so new builds can install over older builds.
 Make your own key before you publish the app.
 
 ## Build on GitHub (no setup on your PC)

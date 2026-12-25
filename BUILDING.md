@@ -121,7 +121,7 @@ The script does these steps:
 4. `aapt2 link` with `AndroidManifest.xml`, the compiled resources and `android-35/android.jar`.
 5. Adds `lib/arm64-v8a/libaetheria.so` and `lib/x86_64/libaetheria.so` to the APK.
 6. `zipalign -f 4` aligns the APK.
-7. Creates a development signing key at `build/aetheria-dev.keystore` if it does not exist.
+7. Copies the development signing key from `signing/aetheria-dev.keystore` to `build/aetheria-dev.keystore`. If no key is found, it creates a new one.
 8. `apksigner sign` writes the signed APK to `dist/Aetheria-rust.apk`.
 9. `apksigner verify --verbose` checks the signature.
 
@@ -139,7 +139,7 @@ unzip -l dist/Aetheria-rust.apk
 
 Expected results:
 
-- Package `com.aetheria.rust`, label `AETHERIA`, version 1.0.
+- Package `com.aetheria.rust`, label `AETHERIA`, version 1.0.1.
 - Minimum SDK 26 (Android 8.0), target SDK 35.
 - `native-code: 'arm64-v8a' 'x86_64'`.
 - `Verifies` and valid v2 and v3 signatures.
@@ -162,7 +162,7 @@ If the app starts, you should see `AETHERIA native activity started` and `window
 
 ## Signing key for publishing
 
-The build script generates a development key in `build/aetheria-dev.keystore` with password `aetheria`. Do not use it for a real store release. To use your own key, sign the aligned APK yourself:
+The build script uses the development key in `signing/aetheria-dev.keystore` (copied to `build/aetheria-dev.keystore`) with password `aetheria`. Keep this file so new builds can install over older builds. Do not use it for a real store release. To use your own key, sign the aligned APK yourself:
 
 ```bash
 keytool -genkeypair -keystore my-release.keystore -alias aetheria -keyalg RSA -keysize 2048 -validity 10000

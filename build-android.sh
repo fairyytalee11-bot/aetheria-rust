@@ -41,7 +41,7 @@ mkdir -p "$OUT" "$DIST"
 "$BUILD_TOOLS/aapt2" compile --dir res -o "$OUT/res.zip"
 "$BUILD_TOOLS/aapt2" link -o "$OUT/base.apk" \
   -I "$PLATFORM_JAR" --manifest AndroidManifest.xml "$OUT/res.zip" \
-  --min-sdk-version 26 --target-sdk-version 35 --version-code 1 --version-name 1.0
+  --min-sdk-version 26 --target-sdk-version 35 --version-code 2 --version-name 1.0.1
 
 for abi in $ABIS; do
   case "$abi" in
@@ -56,6 +56,9 @@ done
 "$BUILD_TOOLS/zipalign" -f 4 "$OUT/base.apk" "$OUT/aligned.apk"
 
 KEYSTORE="build/aetheria-dev.keystore"
+if [ ! -f "$KEYSTORE" ] && [ -f "signing/aetheria-dev.keystore" ]; then
+  cp "signing/aetheria-dev.keystore" "$KEYSTORE"
+fi
 if [ ! -f "$KEYSTORE" ]; then
   keytool -genkeypair -keystore "$KEYSTORE" -alias aetheria -keyalg RSA -keysize 2048 \
     -validity 10000 -storepass aetheria -keypass aetheria \

@@ -248,9 +248,26 @@ impl Core {
         self.egl_display = dpy;
         self.egl_surface = surf;
         self.egl_context = ctx;
-        self.egl_ready = true;
-        self.last_frame = Instant::now();
-        log(&format!("window attached: {}x{}", self.width, self.height));
+        match Renderer::new() {
+            Ok(r) => {
+                self.renderer = Some(r);
+                self.egl_ready = true;
+                self.last_frame = Instant::now();
+                log(&format!("window attached: {}x{}", self.width, self.height));
+            }
+            Err(e) => {
+                log(&format!("renderer init failed: {e}"));
+                self.renderer = None;
+                eglMakeCurrent(dpy, ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+                eglDestroyContext(dpy, ctx);
+                eglDestroySurface(dpy, surf);
+                eglTerminate(dpy);
+                self.egl_display = ptr::null_mut();
+                self.egl_surface = ptr::null_mut();
+                self.egl_context = ptr::null_mut();
+                self.egl_failed = true;
+            }
+        }
     }
 
     /// Release GL objects, the EGL surface/context and the native window.
