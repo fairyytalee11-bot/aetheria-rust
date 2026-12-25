@@ -1,0 +1,21 @@
+[package]
+name = "aetheria"
+version = "1.0.0"
+edition = "2021"
+description = "AETHERIA - a native Rust conversion of the open-world action game for Android"
+license = "MIT"
+
+[lib]
+name = "aetheria"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "aetheria-sim"
+path = "src/bin/sim.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

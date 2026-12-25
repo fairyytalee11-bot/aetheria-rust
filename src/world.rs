@@ -1,0 +1,1166 @@
+//! Procedural world: the original game's noise, heightfield, biomes and sites,
+//! plus native chunk meshes for terrain, forests, settlements and sky islands.
+
+use crate::math::{clamp, lerp, rgb, rgba, smoothstep, V3};
+use crate::mesh::{MeshBuilder, MeshData};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicI32, AtomicU32, Ordering};
+
+pub const CHUNK: f32 = 64.0;
+pub const REG: f32 = 720.0;
+pub const WATER_Y: f32 = 0.0;
+const CELLS: usize = 8;
+
+static SEED: AtomicI32 = AtomicI32::new(0);
+static WORLD_R_BITS: AtomicU32 = AtomicU32::new(0x7f800000); // +infinity
+
+pub fn set_world(seed: i32, world_r: f32) {
+    SEED.store(seed, Ordering::Relaxed);
+    WORLD_R_BITS.store(world_r.to_bits(), Ordering::Relaxed);
+    REGIONS.with(|c| c.borrow_mut().clear());
+}
+
+pub fn current_seed() -> i32 {
+    SEED.load(Ordering::Relaxed)
+}
+
+pub fn world_r() -> f32 {
+    f32::from_bits(WORLD_R_BITS.load(Ordering::Relaxed))
+}
+
+/// Port of the source seed conversion. Input 0 keeps the classic world.
+pub fn seed_number(input: u32) -> i32 {
+    if input == 0 {
+        0
+    } else {
+        (input as i32).wrapping_mul(2654435761u32 as i32)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Noise and pure height functions (ported from orig.html)
+// ---------------------------------------------------------------------------
+
+pub fn hash2(x: i32, z: i32, s: i32) -> f32 {
+    let seed = SEED.load(Ordering::Relaxed);
+    let mut h = x.wrapping_mul(374761393)
+        ^ z.wrapping_mul(668265263)
+        ^ (s + 1).wrapping_mul(1274126177u32 as i32)
+        ^ seed;
+    let u = h as u32 ^ ((h as u32) >> 13);
+    h = (u as i32).wrapping_mul(1274126177u32 as i32);
+    let u = h as u32 ^ ((h as u32) >> 16);
+    (u as f32) / 4294967296.0
+}
+
+fn fade(t: f32) -> f32 {
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+
+fn floor_i(x: f32) -> i32 {
+    x.floor() as i32
+}
+
+pub fn vnoise(x: f32, z: f32, s: i32) -> f32 {
+    let xi = floor_i(x);
+    let zi = floor_i(z);
+    let u = fade(x - xi as f32);
+    let v = fade(z - zi as f32);
+    let a = hash2(xi, zi, s);
+    let b = hash2(xi + 1, zi, s);
+    let c = hash2(xi, zi + 1, s);
+    let d = hash2(xi + 1, zi + 1, s);
+    a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v
+}
+
+pub fn fbm(mut x: f32, mut z: f32, oct: usize, s: i32) -> f32 {
+    let mut a = 0.5f32;
+    let mut f = 1.0f32;
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for i in 0..oct {
+        sum += a * vnoise(x * f, z * f, s + i as i32 * 17);
+        n += a;
+        a *= 0.5;
+        f *= 2.03;
+        x += 11.7;
+        z -= 7.3;
+    }
+    sum / n
+}
+
+pub fn ridged(mut x: f32, mut z: f32, oct: usize, s: i32) -> f32 {
+    let mut a = 0.5f32;
+    let mut f = 1.0f32;
+    let mut sum = 0.0;
+    let mut n = 0.0;
+    for i in 0..oct {
+        let r = 1.0 - (vnoise(x * f, z * f, s + i as i32 * 29) * 2.0 - 1.0).abs();
+        sum += a * r * r;
+        n += a;
+        a *= 0.5;
+        f *= 2.1;
+        x += 5.3;
+        z += 2.9;
+    }
+    sum / n
+}
+
+/// Base height without settlement flattening.
+pub fn base_h(x: f32, z: f32) -> f32 {
+    let e = fbm(x * 0.00115 + 13.1, z * 0.00115 - 7.7, 5, 1);
+    let hills = fbm(x * 0.0055, z * 0.0055, 3, 2);
+    let mm = smoothstep(0.46, 0.72, fbm(x * 0.0006 - 91.0, z * 0.0006 + 17.0, 2, 3));
+    let rg = ridged(x * 0.0024 + 5.0, z * 0.0024 + 9.0, 4, 4);
+    let mut h = (e - 0.40) * 52.0 + (hills - 0.5) * 15.0 + mm * rg.powf(1.6) * 96.0;
+    h += 16.0 * (-(x * x + z * z) / (430.0 * 430.0)).exp();
+    {
+        let r = (x * x + z * z).sqrt();
+        let d = smoothstep(500.0, 1100.0, r);
+        if d > 0.0 {
+            let k = smoothstep(
+                0.5,
+                0.7,
+                fbm(x * 0.00045 + 211.0, z * 0.00045 - 97.0, 2, 11),
+            );
+            if k > 0.0 {
+                let r2 = ridged(x * 0.0017 - 41.0, z * 0.0017 + 63.0, 5, 12);
+                h += d * k * (60.0 + r2 * r2 * 250.0);
+            }
+        }
+    }
+    let lx = x + 190.0;
+    let lz = z - 130.0;
+    h -= 24.0 * (-(lx * lx + lz * lz) / 3600.0).exp();
+
+    let wr = world_r();
+    if wr.is_finite() {
+        let d = (x * x + z * z).sqrt();
+        if d > wr - 260.0 {
+            h = lerp(h, -24.0, smoothstep(wr - 260.0, wr + 40.0, d));
+        }
+    }
+
+    let r = (x * x + z * z).sqrt();
+    let far = smoothstep(300.0, 800.0, r);
+    let rr = ridged(x * 0.0011 + 31.0, z * 0.0011 - 12.0, 4, 7);
+    h += far
+        * smoothstep(0.45, 0.75, fbm(x * 0.0004 + 53.0, z * 0.0004 - 29.0, 2, 8))
+        * rr
+        * rr
+        * 70.0;
+    let t = smoothstep(0.58, 0.72, fbm(x * 0.0009 - 17.0, z * 0.0009 + 41.0, 2, 9)) * far;
+    if h > 6.0 {
+        let q = h / 9.0;
+        let k = q.floor();
+        h = h * (1.0 - t) + (k + smoothstep(0.65, 0.95, q - k)) * 9.0 * t;
+    }
+    let v = (fbm(x * 0.0013 + 77.0, z * 0.0013 + 5.0, 3, 6) - 0.5).abs();
+    if h > 2.0 {
+        h -= (h - 1.5) * (1.0 - smoothstep(0.006, 0.05, v)) * 0.75 * far;
+    }
+    h
+}
+
+// ---------------------------------------------------------------------------
+// Sites: Dawnrest and other landmarks
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Village,
+    Capital,
+    Legendary,
+    Tree,
+    Ruins,
+    Camp,
+}
+
+impl Kind {
+    pub fn from_str(s: &str) -> Kind {
+        match s {
+            "capital" => Kind::Capital,
+            "legendary" => Kind::Legendary,
+            "tree" => Kind::Tree,
+            "ruins" => Kind::Ruins,
+            "camp" => Kind::Camp,
+            _ => Kind::Village,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Kind::Village => "Village",
+            Kind::Capital => "Capital",
+            Kind::Legendary => "Legendary Site",
+            Kind::Tree => "Aether Tree",
+            Kind::Ruins => "Ruins",
+            Kind::Camp => "Camp",
+        }
+    }
+    fn def(self) -> (f32, f32, f32, f32, f32) {
+        // R, flat, clear, minH, maxH
+        match self {
+            Kind::Village => (170.0, 135.0, 148.0, 6.0, 30.0),
+            Kind::Capital => (300.0, 250.0, 270.0, 8.0, 34.0),
+            Kind::Legendary => (320.0, 268.0, 282.0, 10.0, 34.0),
+            Kind::Tree => (100.0, 40.0, 66.0, 8.0, 36.0),
+            Kind::Ruins => (44.0, 22.0, 30.0, 3.0, 40.0),
+            Kind::Camp => (40.0, 20.0, 26.0, 3.0, 40.0),
+        }
+    }
+    fn pad(self) -> (f32, f32) {
+        match self {
+            Kind::Village => (0.0, 15.0),
+            Kind::Capital => (0.0, 62.0),
+            Kind::Legendary => (190.0, 0.0),
+            Kind::Tree => (0.0, 52.0),
+            Kind::Ruins => (0.0, -17.0),
+            Kind::Camp => (0.0, 24.0),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Site {
+    pub kind: Kind,
+    pub x: f32,
+    pub z: f32,
+    pub rot: f32,
+    pub seed: i32,
+    pub h: f32,
+    pub r: f32,
+    pub flat: f32,
+    pub clear: f32,
+    pub cos: f32,
+    pub sin: f32,
+    pub name: String,
+    pub pad_x: f32,
+    pub pad_z: f32,
+}
+
+fn site_name(seed: i32) -> String {
+    const A: [&str; 18] = [
+        "Dawn", "Silver", "Amber", "Moss", "Stone", "High", "Willow", "Ember", "Frost", "Gold",
+        "Raven", "Elder", "Star", "Mist", "Thorn", "Sun", "Oak", "Wind",
+    ];
+    const B: [&str; 16] = [
+        "rest", "brook", "ford", "haven", "hollow", "gate", "field", "vale", "mere", "watch",
+        "crest", "wick", "stead", "fall", "reach", "holm",
+    ];
+    let a = A[(seed as u32 as usize) % A.len()];
+    let b = B[((seed as u32 >> 5) as usize) % B.len()];
+    format!("{a}{b}")
+}
+
+fn mk_site(kind: Kind, x: f32, z: f32, rot: f32, seed: i32, name: Option<&str>) -> Site {
+    let (r, flat, clear, min_h, max_h) = kind.def();
+    let h = clamp(base_h(x, z), min_h, max_h);
+    let (sin, cos) = rot.sin_cos();
+    let (plx, plz) = kind.pad();
+    let pad_x = x + plx * cos - plz * sin;
+    let pad_z = z + plx * sin + plz * cos;
+    Site {
+        kind,
+        x,
+        z,
+        rot,
+        seed,
+        h,
+        r,
+        flat,
+        clear,
+        cos,
+        sin,
+        name: name.map(|s| s.to_string()).unwrap_or_else(|| site_name(seed)),
+        pad_x,
+        pad_z,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Rng(u32);
+
+impl Rng {
+    fn new(seed: u32) -> Self {
+        Rng(seed)
+    }
+    fn next(&mut self) -> f32 {
+        self.0 = self.0.wrapping_add(0x6D2B79F5);
+        let mut t = self.0;
+        t = (t ^ (t >> 15)).wrapping_mul(t | 1);
+        t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61));
+        ((t ^ (t >> 14)) as f64 / 4294967296.0) as f32
+    }
+}
+
+fn forced(rx: i32, rz: i32) -> Option<Vec<(Kind, f32, f32, f32, &'static str)>> {
+    let rot3 = 0.3f32;
+    Some(match (rx, rz) {
+        (0, 0) => vec![
+            (Kind::Village, 30.0, 10.0, rot3, "Dawnrest"),
+            (Kind::Ruins, -250.0, -210.0, 0.8, "Hollow Gate"),
+        ],
+        (1, 0) => vec![
+            (Kind::Tree, 860.0, -80.0, 0.0, "Aether Tree"),
+            (Kind::Camp, 560.0, -250.0, 1.1, "Gloomtusk Camp"),
+        ],
+        (-1, 0) => vec![(Kind::Capital, -720.0, 150.0, 0.2, "Silverbrook")],
+        (0, 1) => vec![(Kind::Legendary, -60.0, 830.0, -std::f32::consts::FRAC_PI_2, "Aurum Citadel")],
+        (1, 1) => vec![(Kind::Capital, 720.0, 720.0, 0.0, "Stormcrown")],
+        (-1, 1) => vec![(Kind::Capital, -760.0, 760.0, 0.0, "Emberthrone")],
+        (0, -1) => vec![(Kind::Capital, 0.0, -760.0, 0.0, "Frostspire")],
+        _ => return None,
+    })
+}
+
+fn gen_region(rx: i32, rz: i32) -> Vec<Site> {
+    let mut sites = Vec::new();
+    let seed = SEED.load(Ordering::Relaxed);
+    let mut rnd = Rng::new(
+        (rx.wrapping_mul(73856093) ^ rz.wrapping_mul(19349663) ^ 0x5bd1e995u32 as i32 ^ seed) as u32,
+    );
+    let ox = rx as f32 * REG;
+    let oz = rz as f32 * REG;
+    let wr = world_r();
+    if let Some(f) = forced(rx, rz) {
+        for (k, x, z, rot, name) in f {
+            let s = (rnd.next() * 1e9) as i32;
+            sites.push(mk_site(k, x, z, rot, s, Some(name)));
+        }
+    } else {
+        let r = rnd.next();
+        if r > 0.08 {
+            let kind = if r < 0.45 {
+                Kind::Village
+            } else if r < 0.92 {
+                Kind::Capital
+            } else {
+                Kind::Legendary
+            };
+            let (rr, _, _, _, _) = kind.def();
+            let lim = REG * 0.5 - rr - 6.0;
+            let mut best = (0.0, 0.0);
+            let mut bs = 1e9f32;
+            for _ in 0..8 {
+                let x = ox + (rnd.next() * 2.0 - 1.0) * lim;
+                let z = oz + (rnd.next() * 2.0 - 1.0) * lim;
+                let b = base_h(x, z);
+                let sc = (b - 14.0).abs() + if b < 4.0 { 30.0 } else { 0.0 };
+                if sc < bs {
+                    bs = sc;
+                    best = (x, z);
+                }
+            }
+            if (best.0 * best.0 + best.1 * best.1).sqrt() + rr + 280.0 < wr {
+                let rot = rnd.next() * std::f32::consts::TAU;
+                let s = (rnd.next() * 1e9) as i32;
+                sites.push(mk_site(kind, best.0, best.1, rot, s, None));
+            }
+        }
+        let r2 = rnd.next();
+        if r2 > 0.3 {
+            let kind = if r2 < 0.66 { Kind::Ruins } else { Kind::Camp };
+            let (rr, _, _, _, _) = kind.def();
+            let lim = REG * 0.5 - rr - 6.0;
+            for _ in 0..8 {
+                let x = ox + (rnd.next() * 2.0 - 1.0) * lim;
+                let z = oz + (rnd.next() * 2.0 - 1.0) * lim;
+                let mut ok = base_h(x, z) > 2.0;
+                for o in &sites {
+                    if ((o.x - x).powi(2) + (o.z - z).powi(2)).sqrt() < o.r + rr + 24.0 {
+                        ok = false;
+                    }
+                }
+                if ok && (x * x + z * z).sqrt() + rr + 280.0 < wr {
+                    let rot = rnd.next() * std::f32::consts::TAU;
+                    let s = (rnd.next() * 1e9) as i32;
+                    sites.push(mk_site(kind, x, z, rot, s, None));
+                    break;
+                }
+            }
+        }
+    }
+    sites
+}
+
+thread_local! {
+    static REGIONS: RefCell<HashMap<(i32, i32), Rc<Vec<Site>>>> = RefCell::new(HashMap::new());
+}
+
+fn region_idx(rx: i32, rz: i32) -> Rc<Vec<Site>> {
+    REGIONS.with(|c| {
+        let mut map = c.borrow_mut();
+        if let Some(v) = map.get(&(rx, rz)) {
+            return v.clone();
+        }
+        let v = Rc::new(gen_region(rx, rz));
+        map.insert((rx, rz), v.clone());
+        v
+    })
+}
+
+fn region_at(x: f32, z: f32) -> Rc<Vec<Site>> {
+    let rx = ((x + REG * 0.5) / REG).floor() as i32;
+    let rz = ((z + REG * 0.5) / REG).floor() as i32;
+    region_idx(rx, rz)
+}
+
+fn apply_site(s: &Site, mut h: f32, x: f32, z: f32) -> f32 {
+    let dx = x - s.x;
+    let dz = z - s.z;
+    let d = (dx * dx + dz * dz).sqrt();
+    if d >= s.r {
+        return h;
+    }
+    let lx = dx * s.cos + dz * s.sin;
+    let lz = -dx * s.sin + dz * s.cos;
+    match s.kind {
+        Kind::Legendary => {
+            let ramp = 1.0 - smoothstep(0.05, 0.36, lz.atan2(lx).abs());
+            let tw = lerp(2.2, 16.0, ramp);
+            let mut y = s.h;
+            y += 3.0 * (1.0 - smoothstep(151.0 - tw, 151.0 + tw, d));
+            y += 7.0 * (1.0 - smoothstep(103.0 - tw, 103.0 + tw, d));
+            y += 8.0 * (1.0 - smoothstep(54.0 - tw, 54.0 + tw, d));
+            let w = 1.0 - smoothstep(s.flat, s.r, d);
+            h = lerp(h, y, w);
+        }
+        Kind::Tree => {
+            h = lerp(h, s.h, 1.0 - smoothstep(s.flat, s.r, d));
+        }
+        _ => {
+            let w = 1.0 - smoothstep(s.flat, s.r, d);
+            h = lerp(h, s.h, w);
+        }
+    }
+    h
+}
+
+/// Terrain height including flattened settlement ground.
+pub fn height_at(x: f32, z: f32) -> f32 {
+    let mut h = base_h(x, z);
+    let reg = region_at(x, z);
+    for s in reg.iter() {
+        h = apply_site(s, h, x, z);
+    }
+    h
+}
+
+/// Ground the player can stand on. Below sea level, the water surface is walkable.
+pub fn floor_at(x: f32, z: f32) -> f32 {
+    height_at(x, z).max(0.15)
+}
+
+pub fn slope_at(x: f32, z: f32) -> f32 {
+    let e = 1.2;
+    let dx = (height_at(x + e, z) - height_at(x - e, z)) / (2.0 * e);
+    let dz = (height_at(x, z + e) - height_at(x, z - e)) / (2.0 * e);
+    (dx * dx + dz * dz).sqrt()
+}
+
+pub fn sites_near(x: f32, z: f32, range: f32) -> Vec<Site> {
+    let r0 = ((x - range + REG * 0.5) / REG).floor() as i32;
+    let r1 = ((x + range + REG * 0.5) / REG).floor() as i32;
+    let q0 = ((z - range + REG * 0.5) / REG).floor() as i32;
+    let q1 = ((z + range + REG * 0.5) / REG).floor() as i32;
+    let mut out = Vec::new();
+    for a in r0..=r1 {
+        for b in q0..=q1 {
+            for s in region_idx(a, b).iter() {
+                out.push(s.clone());
+            }
+        }
+    }
+    out
+}
+
+pub fn nearest_site(x: f32, z: f32, max_dist: f32) -> Option<Site> {
+    let mut best: Option<Site> = None;
+    let mut bd = max_dist;
+    for s in sites_near(x, z, max_dist + 100.0) {
+        let d = ((s.x - x).powi(2) + (s.z - z).powi(2)).sqrt();
+        if d < bd {
+            bd = d;
+            best = Some(s);
+        }
+    }
+    best
+}
+
+pub fn site_clear_at(x: f32, z: f32, pad: f32) -> bool {
+    let reg = region_at(x, z);
+    for s in reg.iter() {
+        let d = ((s.x - x).powi(2) + (s.z - z).powi(2)).sqrt();
+        if d < s.clear + pad {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn site_by_name(name: &str) -> Option<Site> {
+    // A generated settlement can rarely roll the same name, so pick the one nearest the origin.
+    sites_near(0.0, 0.0, 1300.0)
+        .into_iter()
+        .filter(|s| s.name == name)
+        .min_by(|a, b| {
+            let da = a.x * a.x + a.z * a.z;
+            let db = b.x * b.x + b.z * b.z;
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
+// ---------------------------------------------------------------------------
+// Biomes and colors
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Biome {
+    Beach,
+    Meadow,
+    Forest,
+    Blossom,
+    Steppe,
+    Highland,
+    Snow,
+}
+
+pub fn biome_at(x: f32, z: f32, h: f32, slope: f32) -> Biome {
+    if h < 1.7 {
+        return Biome::Beach;
+    }
+    if h > 74.0 {
+        return Biome::Snow;
+    }
+    if h > 50.0 || slope > 0.55 {
+        return Biome::Highland;
+    }
+    let m = fbm(x * 0.0017 + 300.0, z * 0.0017 - 200.0, 3, 5);
+    if m < 0.41 {
+        Biome::Steppe
+    } else if m < 0.50 {
+        Biome::Meadow
+    } else if m < 0.62 {
+        Biome::Forest
+    } else {
+        Biome::Blossom
+    }
+}
+
+pub fn terrain_color(biome: Biome, x: f32, z: f32, h: f32, slope: f32) -> [f32; 4] {
+    let n = vnoise(x * 0.08, z * 0.08, 21) * 0.25 + 0.87;
+    let patch = smoothstep(0.55, 0.8, vnoise(x * 0.025, z * 0.025, 31));
+    let c: [f32; 3] = match biome {
+        Biome::Beach => {
+            let wet = smoothstep(0.4, 2.2, h);
+            let base = rgb(0xD9C38A);
+            [
+                lerp(base[0] * 0.72, base[0], wet),
+                lerp(base[1] * 0.72, base[1], wet),
+                lerp(base[2] * 0.68, base[2], wet),
+            ]
+        }
+        Biome::Meadow => {
+            let a = rgb(0x3C7722);
+            let b = rgb(0x76A532);
+            [lerp(a[0], b[0], patch), lerp(a[1], b[1], patch), lerp(a[2], b[2], patch)]
+        }
+        Biome::Forest => {
+            let a = rgb(0x1E4A1C);
+            let b = rgb(0x35602A);
+            [lerp(a[0], b[0], patch), lerp(a[1], b[1], patch), lerp(a[2], b[2], patch)]
+        }
+        Biome::Blossom => {
+            let a = rgb(0x4E6B2A);
+            let b = rgb(0x8A7E3E);
+            [lerp(a[0], b[0], patch), lerp(a[1], b[1], patch), lerp(a[2], b[2], patch)]
+        }
+        Biome::Steppe => rgb(0x8F8B4C),
+        Biome::Highland => {
+            let rock = rgb(0x716E6A);
+            let t = smoothstep(0.55, 1.2, slope);
+            [lerp(rock[0], 0.48, t), lerp(rock[1], 0.47, t), lerp(rock[2], 0.46, t)]
+        }
+        Biome::Snow => {
+            let s = (h - 74.0) / 40.0;
+            let rock = rgb(0x8D929B);
+            [
+                lerp(0.88, rock[0], clamp(s, 0.0, 0.45)),
+                lerp(0.91, rock[1], clamp(s, 0.0, 0.45)),
+                lerp(0.95, rock[2], clamp(s, 0.0, 0.45)),
+            ]
+        }
+    };
+    let dark = clamp(1.0 - slope * 0.28, 0.72, 1.0) * n;
+    rgba(
+        ((clamp(c[0] * dark, 0.0, 1.0) * 255.0) as u32) << 16
+            | ((clamp(c[1] * dark, 0.0, 1.0) * 255.0) as u32) << 8
+            | (clamp(c[2] * dark, 0.0, 1.0) * 255.0) as u32,
+        1.0,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Collision boxes and settlements
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+pub struct BoxCollider {
+    pub x: f32,
+    pub z: f32,
+    pub hw: f32,
+    pub hd: f32,
+    pub c: f32,
+    pub s: f32,
+}
+
+impl BoxCollider {
+    pub fn new(x: f32, z: f32, hw: f32, hd: f32, yaw: f32) -> Self {
+        let (s, c) = yaw.sin_cos();
+        Self { x, z, hw, hd, c, s }
+    }
+    /// Push a circle at (px,pz) out of this rotated box. Returns the corrected position.
+    pub fn resolve(&self, px: f32, pz: f32, r: f32) -> (f32, f32) {
+        let dx = px - self.x;
+        let dz = pz - self.z;
+        // mesh::box_yaw uses x' = x*c + z*s, z' = -x*s + z*c
+        let lx = dx * self.c - dz * self.s;
+        let lz = dx * self.s + dz * self.c;
+        let ox = self.hw + r - lx.abs();
+        let oz = self.hd + r - lz.abs();
+        if ox <= 0.0 || oz <= 0.0 {
+            return (px, pz);
+        }
+        let (nlx, nlz) = if ox < oz {
+            (lx + ox * lx.signum(), lz)
+        } else {
+            (lx, lz + oz * lz.signum())
+        };
+        // inverse rotation
+        let wx = nlx * self.c + nlz * self.s;
+        let wz = -nlx * self.s + nlz * self.c;
+        (self.x + wx, self.z + wz)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Structure {
+    pub lx: f32,
+    pub lz: f32,
+    pub hx: f32,
+    pub hz: f32,
+    pub style: u8,
+}
+
+/// Houses in local coordinates for a village or capital.
+fn house_layout(kind: Kind) -> Vec<Structure> {
+    match kind {
+        Kind::Village => vec![
+            Structure { lx: -32.0, lz: -22.0, hx: 4.3, hz: 3.4, style: 0 },
+            Structure { lx: 30.0, lz: -34.0, hx: 4.0, hz: 3.2, style: 1 },
+            Structure { lx: 48.0, lz: 10.0, hx: 4.4, hz: 3.3, style: 2 },
+            Structure { lx: -20.0, lz: 42.0, hx: 4.0, hz: 3.2, style: 3 },
+            Structure { lx: 22.0, lz: 50.0, hx: 4.3, hz: 3.4, style: 0 },
+            Structure { lx: -52.0, lz: 14.0, hx: 4.0, hz: 3.0, style: 1 },
+        ],
+        Kind::Capital => vec![
+            Structure { lx: -58.0, lz: -46.0, hx: 5.0, hz: 4.0, style: 0 },
+            Structure { lx: -10.0, lz: -70.0, hx: 5.2, hz: 4.2, style: 1 },
+            Structure { lx: 54.0, lz: -52.0, hx: 5.0, hz: 4.0, style: 2 },
+            Structure { lx: -82.0, lz: 6.0, hx: 4.8, hz: 4.0, style: 3 },
+            Structure { lx: 80.0, lz: 14.0, hx: 5.0, hz: 4.2, style: 0 },
+            Structure { lx: -48.0, lz: 64.0, hx: 5.0, hz: 4.2, style: 1 },
+            Structure { lx: 34.0, lz: 82.0, hx: 5.0, hz: 4.0, style: 2 },
+            Structure { lx: 82.0, lz: 72.0, hx: 4.8, hz: 4.0, style: 3 },
+        ],
+        _ => Vec::new(),
+    }
+}
+
+pub fn rot_local(s: &Site, lx: f32, lz: f32) -> (f32, f32) {
+    (s.x + lx * s.cos - lz * s.sin, s.z + lx * s.sin + lz * s.cos)
+}
+
+/// Collision boxes for structures near a point.
+pub fn colliders_near(x: f32, z: f32) -> Vec<BoxCollider> {
+    let mut out = Vec::new();
+    for s in sites_near(x, z, 360.0) {
+        if ((s.x - x).powi(2) + (s.z - z).powi(2)).sqrt() > s.r + 80.0 {
+            continue;
+        }
+        let yaw = -s.rot;
+        let houses = house_layout(s.kind);
+        for h in houses {
+            let (px, pz) = rot_local(&s, h.lx, h.lz);
+            let hy = height_at(px, pz);
+            out.push(BoxCollider::new(px, pz, h.hx + 0.35, h.hz + 0.35, yaw));
+            let _ = hy;
+        }
+        if s.kind == Kind::Capital {
+            let (px, pz) = rot_local(&s, 0.0, 0.0);
+            out.push(BoxCollider::new(px, pz, 7.5, 6.5, yaw));
+        }
+        match s.kind {
+            Kind::Tree => out.push(BoxCollider::new(s.x, s.z, 13.0, 13.0, 0.0)),
+            Kind::Legendary => {
+                let (px, pz) = rot_local(&s, 0.0, 0.0);
+                out.push(BoxCollider::new(px, pz, 24.0, 24.0, yaw));
+            }
+            Kind::Ruins => {
+                let (px, pz) = rot_local(&s, 0.0, 0.0);
+                out.push(BoxCollider::new(px, pz, 2.0, 2.0, yaw));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+const ROOF_COLORS: [u32; 5] = [0x8A3038, 0x34527A, 0x3F6146, 0x9A5A32, 0x5C3A78];
+
+fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw: f32, style: u8) {
+    let yaw = yaw;
+    let wall = rgba(0xD6C6A4, 1.0);
+    let wall_dark = rgba(0x8F7B5C, 1.0);
+    let wood = rgba(0x4A3223, 1.0);
+    let roof = rgba(ROOF_COLORS[(style as usize) % ROOF_COLORS.len()], 1.0);
+    let win = rgba(0xFFD27A, 1.0);
+    let (s, c) = yaw.sin_cos();
+    let loc = |lx: f32, lz: f32| V3::new(x + lx * c + lz * s, y, z - lx * s + lz * c);
+    // body
+    mb.box_yaw(V3::new(x, y + 1.9, z), hx, 1.9, hz, yaw, wall);
+    // stone foundation
+    mb.box_yaw(V3::new(x, y + 0.28, z), hx + 0.12, 0.28, hz + 0.12, yaw, wall_dark);
+    // timber frame
+    for sx in [-1.0f32, 1.0] {
+        for sz in [-1.0f32, 1.0] {
+            let p = loc(sx * hx, sz * hz);
+            mb.box_yaw(V3::new(p.x, y + 1.95, p.z), 0.18, 1.95, 0.18, yaw, wood);
+        }
+    }
+    let p = loc(0.0, hz + 0.02);
+    mb.box_yaw(V3::new(p.x, y + 2.0, p.z), hx + 0.04, 0.16, hz + 0.04, yaw, wood);
+    // door and lit windows
+    let p = loc(0.0, hz + 0.07);
+    mb.box_yaw(V3::new(p.x, y + 1.05, p.z), 0.62, 1.05, 0.08, yaw, wood);
+    for sx in [-0.62f32, 0.62] {
+        let p = loc(sx * hx, hz + 0.08);
+        mb.box_yaw(V3::new(p.x, y + 2.15, p.z), 0.45, 0.42, 0.07, yaw, win);
+        let p = loc(sx * hx, -hz - 0.08);
+        mb.box_yaw(V3::new(p.x, y + 2.15, p.z), 0.45, 0.42, 0.07, yaw, win);
+    }
+    // roof
+    mb.pyramid(V3::new(x, y + 3.8, z), hx + 0.55, hz + 0.55, 2.7 + hx * 0.12, roof);
+    // chimney
+    let p = loc(hx * 0.55, -hz * 0.35);
+    mb.box_yaw(V3::new(p.x, y + 5.3, p.z), 0.36, 1.15, 0.36, yaw, wall_dark);
+}
+
+fn add_crystal_beacon(mb: &mut MeshBuilder, x: f32, z: f32, big: bool) {
+    let y = height_at(x, z);
+    let stone = rgba(0x5A6070, 1.0);
+    let cyan = rgba(0x6FE6F2, 1.0);
+    let pale = rgba(0xD8FCFF, 1.0);
+    let rad = if big { 2.4 } else { 1.6 };
+    let hgt = if big { 7.5 } else { 4.6 };
+    mb.prism(V3::new(x, y, z), rad * 1.35, rad * 1.05, 0.35, 8, stone);
+    // faceted crystal: a prism base plus a pyramid tip, all unlit so it glows at night.
+    let mut glow = MeshBuilder::new();
+    glow.prism(V3::new(x, y + 0.35, z), rad * 0.65, rad, hgt, 5, cyan);
+    glow.pyramid(V3::new(x, y + 0.35 + hgt, z), rad * 0.98, rad * 1.15, rad * 2.6, pale);
+    // inner white core
+    glow.prism(V3::new(x, y + 0.6, z), rad * 0.2, rad * 0.32, hgt * 0.85, 4, pale);
+    mb.append_mesh(glow);
+}
+
+fn add_giant_tree(mb: &mut MeshBuilder, x: f32, z: f32) {
+    let y = height_at(x, z);
+    let bark = rgba(0x5B3D2A, 1.0);
+    let bark2 = rgba(0x3F2A1F, 1.0);
+    let leaf = rgba(0x2D8B58, 1.0);
+    let leaf2 = rgba(0x48B27A, 1.0);
+    let glow = rgba(0x9FFFE0, 1.0);
+    mb.prism(V3::new(x, y - 1.0, z), 12.5, 8.0, 26.0, 10, bark);
+    mb.prism(V3::new(x + 1.5, y + 24.0, z - 0.5), 7.5, 5.2, 22.0, 9, bark2);
+    // buttress roots
+    for i in 0..7 {
+        let a = i as f32 * std::f32::consts::TAU / 7.0;
+        let p = V3::new(x + a.cos() * 13.0, y + 0.2, z + a.sin() * 13.0);
+        mb.beam(V3::new(x + a.cos() * 5.0, y + 5.0, z + a.sin() * 5.0), p, 2.0, bark2);
+    }
+    // canopy
+    let mut rnd = Rng::new(0x51A7E);
+    for i in 0..11 {
+        let a = rnd.next() * std::f32::consts::TAU;
+        let d = (0.2 + rnd.next() * 0.8) * 34.0;
+        let yy = y + 40.0 + rnd.next() * 15.0 - d * 0.15;
+        let rr = 13.0 + rnd.next() * 10.0;
+        mb.ellipsoid(
+            V3::new(x + a.cos() * d, yy, z + a.sin() * d),
+            V3::new(rr, rr * 0.62, rr),
+            7,
+            4,
+            if i % 3 == 0 { leaf2 } else { leaf },
+            a,
+        );
+    }
+    // hanging luminous fruit
+    for i in 0..18 {
+        let a = i as f32 * 2.4;
+        let d = 16.0 + (i % 5) as f32 * 4.0;
+        let yy = y + 34.0 - (i % 4) as f32 * 4.0;
+        mb.ellipsoid(V3::new(x + a.cos() * d, yy, z + a.sin() * d), V3::splat(0.75), 5, 3, glow, 0.0);
+    }
+    let _ = (Kind::Tree, glow);
+}
+
+fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
+    let yaw = -s.rot;
+    match s.kind {
+        Kind::Village | Kind::Capital => {
+            for h in house_layout(s.kind) {
+                let (px, pz) = rot_local(s, h.lx, h.lz);
+                let y = height_at(px, pz) - 0.15;
+                add_house(mb, px, pz, y, h.hx, h.hz, yaw, h.style);
+            }
+            if s.kind == Kind::Capital {
+                let (px, pz) = rot_local(s, 0.0, 0.0);
+                let y = height_at(px, pz) - 0.1;
+                let stone = rgba(0x9A9488, 1.0);
+                let stone2 = rgba(0x736D62, 1.0);
+                let roof = rgba(0x2E4F7A, 1.0);
+                let win = rgba(0xFFD27A, 1.0);
+                mb.box_yaw(V3::new(px, y + 6.5, pz), 9.0, 6.5, 8.0, yaw, stone);
+                mb.box_yaw(V3::new(px, y + 0.6, pz), 10.0, 0.6, 9.0, yaw, stone2);
+                mb.box_yaw(V3::new(px, y + 13.4, pz), 10.0, 0.45, 9.0, yaw, stone2);
+                mb.pyramid(V3::new(px, y + 13.85, pz), 10.6, 9.6, 8.0, roof);
+                mb.prism(V3::new(px, y + 21.8, pz), 0.35, 0.08, 7.0, 6, win);
+                for k in 0..3 {
+                    let px2 = px + (k as f32 - 1.0) * 5.0;
+                    mb.box_yaw(V3::new(px2, y + 8.0, pz + 8.05), 1.2, 2.6, 0.08, yaw, win);
+                }
+            }
+        }
+        Kind::Tree => add_giant_tree(mb, s.x, s.z),
+        Kind::Legendary => {
+            let (px, pz) = rot_local(s, 0.0, 0.0);
+            let y = height_at(px, pz) - 0.2;
+            let stone = rgba(0x9B8E76, 1.0);
+            let gold = rgba(0xD9B25E, 1.0);
+            let glow = rgba(0xFFE9A8, 1.0);
+            mb.box_yaw(V3::new(px, y + 2.0, pz), 28.0, 2.0, 28.0, yaw, stone);
+            mb.box_yaw(V3::new(px, y + 6.0, pz), 21.0, 2.2, 21.0, yaw, stone);
+            mb.box_yaw(V3::new(px, y + 10.0, pz), 14.0, 2.2, 14.0, yaw, stone);
+            mb.box_yaw(V3::new(px, y + 15.5, pz), 7.0, 3.5, 7.0, yaw, gold);
+            let mut gl = MeshBuilder::new();
+            gl.prism(V3::new(px, y + 19.0, pz), 1.6, 2.2, 12.0, 6, glow);
+            gl.pyramid(V3::new(px, y + 31.0, pz), 2.15, 2.15, 5.0, glow);
+            mb.append_mesh(gl);
+        }
+        Kind::Ruins => {
+            let (px, pz) = rot_local(s, 0.0, 0.0);
+            let y = height_at(px, pz);
+            let stone = rgba(0x8A8A8E, 0.95);
+            for i in 0..4 {
+                let (lx, lz) = match i {
+                    0 => (-9.0, -9.0),
+                    1 => (9.0, -9.0),
+                    2 => (-9.0, 9.0),
+                    _ => (9.0, 9.0),
+                };
+                let (hx, hz) = rot_local(s, lx, lz);
+                let hy = height_at(hx, hz);
+                let broken = if i == 1 || i == 2 { 2.4 } else { 6.5 };
+                mb.prism(V3::new(hx, hy - 0.3, hz), 1.5, 1.25, broken, 7, stone);
+                if i == 0 || i == 3 {
+                    mb.box_yaw(V3::new(hx, hy + broken + 0.25, hz), 2.0, 0.4, 2.0, yaw, stone);
+                }
+            }
+            mb.box_yaw(V3::new(px, y + 0.5, pz), 2.2, 0.5, 2.2, yaw, stone);
+            let mut gl = MeshBuilder::new();
+            gl.prism(V3::new(px, y + 1.0, pz), 0.6, 0.9, 3.2, 5, rgba(0x9F7BFF, 1.0));
+            mb.append_mesh(gl);
+        }
+        Kind::Camp => {
+            let y = height_at(s.x, s.z);
+            let tent = rgba(0x7A4E36, 1.0);
+            let tent2 = rgba(0x5C6A42, 1.0);
+            let (ax, az) = rot_local(s, -6.0, -2.0);
+            mb.cone(V3::new(ax, height_at(ax, az), az), 3.6, 4.2, 7, tent);
+            let (bx, bz) = rot_local(s, 6.0, 3.0);
+            mb.cone(V3::new(bx, height_at(bx, bz), bz), 3.2, 3.6, 7, tent2);
+            let mut gl = MeshBuilder::new();
+            gl.ellipsoid(V3::new(s.x, y + 0.7, s.z), V3::splat(0.7), 6, 3, rgba(0xFF8A3A, 1.0), 0.0);
+            mb.append_mesh(gl);
+        }
+    }
+    // Every site gets a glowing waypoint beacon on its pad.
+    add_crystal_beacon(mb, s.pad_x, s.pad_z, matches!(s.kind, Kind::Tree | Kind::Legendary | Kind::Capital));
+}
+
+// ---------------------------------------------------------------------------
+// Chunk meshes
+// ---------------------------------------------------------------------------
+
+fn add_tree(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, biome: Biome, r: f32, seed: i32) {
+    let trunk = rgba(0x523B28, 1.0);
+    let trunk_h = 2.2 + r * 1.8;
+    let (snow_white, leaf_a, leaf_b) = match biome {
+        Biome::Snow => (true, 0x2F5A4A, 0x6D8F86),
+        Biome::Blossom => (false, 0xC46A93, 0xF0A6C4),
+        Biome::Forest => (false, 0x1D4B2A, 0x2F6B3A),
+        Biome::Highland => (false, 0x294B39, 0x3D6650),
+        Biome::Steppe => (false, 0x4D6A2B, 0x6E8537),
+        _ => (false, 0x2A6427, 0x4B8A33),
+    };
+    mb.box_yaw(V3::new(x, h + trunk_h * 0.5, z), 0.28 + r * 0.16, trunk_h * 0.5, 0.28 + r * 0.16, r * 3.0, trunk);
+    let base = V3::new(x, h + trunk_h - 0.2, z);
+    let la = rgba(leaf_a, 1.0);
+    let lb = rgba(leaf_b, 1.0);
+    let broadleaf = biome == Biome::Blossom || (biome == Biome::Meadow && seed % 3 == 0);
+    if broadleaf {
+        let rr = 1.5 + r * 0.9;
+        mb.ellipsoid(base + V3::new(0.0, rr * 0.9, 0.0), V3::new(rr, rr * 1.05, rr), 6, 4, la, r * 5.0);
+        mb.ellipsoid(base + V3::new(0.7, rr * 1.5, -0.4), V3::new(rr * 0.65, rr * 0.62, rr * 0.65), 6, 3, lb, 0.0);
+    } else {
+        let r1 = 1.5 + r * 0.8;
+        mb.cone(base, r1, 2.6 + r * 1.3, 6, la);
+        mb.cone(base + V3::new(0.0, 1.5 + r * 0.6, 0.0), r1 * 0.72, 2.4 + r * 0.9, 6, lb);
+        mb.cone(base + V3::new(0.0, 3.0 + r * 1.0, 0.0), r1 * 0.45, 1.9 + r * 0.6, 6, la);
+        if snow_white {
+            let snow = rgba(0xEEF4FA, 1.0);
+            mb.cone(base + V3::new(0.0, 3.8 + r * 1.5, 0.0), r1 * 0.18, 1.35 + r * 0.45, 6, snow);
+        }
+    }
+}
+
+/// Build the terrain and static props for one 64m chunk.
+pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
+    let mut mb = MeshBuilder::new();
+    let step = CHUNK / CELLS as f32;
+    let x0 = cx as f32 * CHUNK;
+    let z0 = cz as f32 * CHUNK;
+    let n = CELLS + 1;
+    let mut hs = [[0.0f32; CELLS + 1]; CELLS + 1];
+    for j in 0..n {
+        for i in 0..n {
+            hs[j][i] = height_at(x0 + i as f32 * step, z0 + j as f32 * step);
+        }
+    }
+    let mut norms = [[V3::UP; CELLS + 1]; CELLS + 1];
+    let mut cols = [[[0.0f32; 4]; CELLS + 1]; CELLS + 1];
+    for j in 0..n {
+        for i in 0..n {
+            let il = i.saturating_sub(1);
+            let ir = (i + 1).min(CELLS);
+            let jl = j.saturating_sub(1);
+            let jr = (j + 1).min(CELLS);
+            let dx = (hs[j][ir] - hs[j][il]) / ((ir - il) as f32 * step);
+            let dz = (hs[jr][i] - hs[jl][i]) / ((jr - jl) as f32 * step);
+            let nrm = V3::new(-dx, 1.0, -dz).norm();
+            norms[j][i] = nrm;
+            let slope = (dx * dx + dz * dz).sqrt();
+            let x = x0 + i as f32 * step;
+            let z = z0 + j as f32 * step;
+            let b = biome_at(x, z, hs[j][i], slope);
+            cols[j][i] = terrain_color(b, x, z, hs[j][i], slope);
+        }
+    }
+    // Grid vertices (sharing normals and colors).
+    for j in 0..n {
+        for i in 0..n {
+            let p = V3::new(x0 + i as f32 * step, hs[j][i], z0 + j as f32 * step);
+            mb.vert(p, norms[j][i], cols[j][i]);
+        }
+    }
+    let row = n as u16;
+    for j in 0..CELLS {
+        for i in 0..CELLS {
+            let a = (j * n + i) as u16;
+            let b = a + 1;
+            let c = a + row;
+            let d = c + 1;
+            // upward-facing winding for the two triangles
+            mb.tri_idx(a, c, b);
+            mb.tri_idx(b, c, d);
+        }
+    }
+
+    // Scattered trees and rocks on an 8m jittered grid.
+    for j in 0..CELLS {
+        for i in 0..CELLS {
+            let h1 = hash2(cx * 16 + i as i32, cz * 16 + j as i32, 151);
+            let h2 = hash2(cx * 16 + i as i32, cz * 16 + j as i32, 152);
+            let h3 = hash2(cx * 16 + i as i32, cz * 16 + j as i32, 153);
+            let h4 = hash2(cx * 16 + i as i32, cz * 16 + j as i32, 154);
+            let wx = x0 + (i as f32 + 0.12 + 0.76 * h1) * step;
+            let wz = z0 + (j as f32 + 0.12 + 0.76 * h2) * step;
+            if site_clear_at(wx, wz, 0.0) {
+                continue;
+            }
+            let h = height_at(wx, wz);
+            if h < 2.2 {
+                continue;
+            }
+            let e = 1.5;
+            let sx = (height_at(wx + e, wz) - height_at(wx - e, wz)) / (2.0 * e);
+            let sz = (height_at(wx, wz + e) - height_at(wx, wz - e)) / (2.0 * e);
+            let slope = (sx * sx + sz * sz).sqrt();
+            let biome = biome_at(wx, wz, h, slope);
+            let forest_p = match biome {
+                Biome::Forest => 0.62,
+                Biome::Blossom => 0.32,
+                Biome::Meadow => 0.20,
+                Biome::Highland => 0.13,
+                Biome::Steppe => 0.035,
+                Biome::Snow => 0.06,
+                Biome::Beach => 0.0,
+            };
+            if slope < 0.62 && h3 < forest_p {
+                add_tree(&mut mb, wx, wz, h - 0.15, biome, h4, (cx.wrapping_mul(73856093) ^ cz.wrapping_mul(19349663) ^ (i * 31 + j * 17) as i32));
+            } else if slope < 0.8 && h3 > 0.90 && h3 < 0.955 {
+                let rr = 0.5 + h4 * 1.1;
+                let rock = if biome == Biome::Snow { rgba(0x9AA0A8, 1.0) } else { rgba(0x777571, 1.0) };
+                mb.ellipsoid(V3::new(wx, h + rr * 0.35, wz), V3::new(rr, rr * 0.72, rr * 1.1), 6, 4, rock, h4 * 6.0);
+            } else if biome == Biome::Meadow && h3 > 0.65 && h3 < 0.73 {
+                // flower patch (tiny unlit dots)
+                let c = if h4 > 0.5 { rgba(0xFFE08A, 1.0) } else { rgba(0xFF9DC2, 1.0) };
+                for k in 0..3 {
+                    let ox = (hash2(i as i32 * 3 + k, j as i32, 166) - 0.5) * 3.0;
+                    let oz = (hash2(i as i32, j as i32 * 3 + k, 167) - 0.5) * 3.0;
+                    let hh = height_at(wx + ox, wz + oz);
+                    mb.ellipsoid(V3::new(wx + ox, hh + 0.35, wz + oz), V3::splat(0.16), 4, 2, c, 0.0);
+                }
+            }
+        }
+    }
+
+    // Landmarks whose centre sits in this chunk.
+    let midx = x0 + CHUNK * 0.5;
+    let midz = z0 + CHUNK * 0.5;
+    for s in sites_near(midx, midz, 380.0) {
+        if s.x >= x0 && s.x < x0 + CHUNK && s.z >= z0 && s.z < z0 + CHUNK {
+            add_site_landmark(&mut mb, &s);
+        }
+    }
+    mb.finish()
+}
+
+/// Add nearby floating islands to a non-indexed dynamic batch.
+pub fn add_sky_isles(out: &mut Vec<crate::mesh::WorldVertex>, x: f32, z: f32, radius_cells: i32) {
+    const CELL: f32 = 384.0;
+    let scx = (x / CELL).floor() as i32;
+    let scz = (z / CELL).floor() as i32;
+    let mut mb = MeshBuilder::new();
+    for a in (scx - radius_cells)..=(scx + radius_cells) {
+        for b in (scz - radius_cells)..=(scz + radius_cells) {
+            let h = hash2(a, b, 9001);
+            if h > 0.62 {
+                continue;
+            }
+            let ix = (a as f32 + 0.2 + hash2(a, b, 9002) * 0.6) * CELL;
+            let iz = (b as f32 + 0.2 + hash2(a, b, 9003) * 0.6) * CELL;
+            let iy = 150.0 + hash2(a, b, 9004) * 120.0;
+            let r = 26.0 + hash2(a, b, 9005) * 30.0;
+            if ((ix - x).powi(2) + (iz - z).powi(2)).sqrt() > 1100.0 {
+                continue;
+            }
+            let rock = rgba(0x6C6570, 1.0);
+            let rock2 = rgba(0x514B5C, 1.0);
+            let grass = rgba(0x4D8A4A, 1.0);
+            mb.ellipsoid(V3::new(ix, iy, iz), V3::new(r, r * 0.42, r), 10, 5, rock, 0.0);
+            mb.ellipsoid(V3::new(ix, iy - r * 0.25, iz), V3::new(r * 0.72, r * 0.5, r * 0.72), 8, 4, rock2, 0.0);
+            // inverted stalactite underneath
+            mb.cone(V3::new(ix, iy - r * 0.35, iz), r * 0.55, -r * 1.3, 7, rock2);
+            mb.ellipsoid(V3::new(ix, iy + r * 0.24, iz), V3::new(r * 0.98, r * 0.14, r * 0.98), 10, 3, grass, 0.0);
+            for k in 0..5 {
+                let ang = k as f32 * 1.3 + hash2(a * 7, b * 11 + k, 9010) * 3.0;
+                let d = (0.25 + 0.55 * hash2(a * 5 + k, b, 9011)) * r;
+                let px = ix + ang.cos() * d;
+                let pz = iz + ang.sin() * d;
+                let py = iy + r * 0.36;
+                mb.cone(V3::new(px, py, pz), 4.5, 13.0 + hash2(k, a + b, 9012) * 8.0, 6, rgba(0x2C7049, 1.0));
+            }
+            // glowing waterfall crystal hanging below the island
+            mb.ellipsoid(V3::new(ix, iy - r * 0.95, iz), V3::splat(2.2), 6, 3, rgba(0x8FE9FF, 1.0), 0.0);
+        }
+    }
+    mb.finish().append_to(out);
+}
+
+// ---------------------------------------------------------------------------
+// World-space dressing helpers used by the renderer
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug)]
+pub struct SkyPalette {
+    pub top: [f32; 3],
+    pub horizon: [f32; 3],
+    pub fog: [f32; 3],
+    pub sun_dir: V3,
+    pub sun_color: [f32; 3],
+    pub ambient: [f32; 3],
+    pub star_alpha: f32,
+}
+
+/// Sky, fog and light colors for a time of day in 0..1 (0 = midnight, 0.5 = noon).
+pub fn sky_palette(tod: f32) -> SkyPalette {
+    let t = tod.rem_euclid(1.0);
+    let keys = [
+        (0.0f32, [0.012, 0.02, 0.065], [0.035, 0.055, 0.13], [0.10, 0.13, 0.26], 0.20, 1.0),
+        (0.20, [0.03, 0.045, 0.12], [0.24, 0.15, 0.25], [0.40, 0.28, 0.33], 0.42, 0.6),
+        (0.27, [0.16, 0.28, 0.55], [0.98, 0.55, 0.36], [0.96, 0.62, 0.44], 0.92, 0.0),
+        (0.36, [0.16, 0.42, 0.82], [0.68, 0.84, 0.96], [0.74, 0.86, 0.95], 1.0, 0.0),
+        (0.50, [0.12, 0.40, 0.86], [0.68, 0.86, 0.98], [0.74, 0.88, 0.97], 1.0, 0.0),
+        (0.66, [0.17, 0.36, 0.74], [0.90, 0.70, 0.48], [0.91, 0.74, 0.55], 0.95, 0.0),
+        (0.74, [0.18, 0.22, 0.52], [0.99, 0.42, 0.25], [0.84, 0.44, 0.33], 0.78, 0.1),
+        (0.82, [0.035, 0.055, 0.16], [0.18, 0.15, 0.30], [0.28, 0.24, 0.38], 0.35, 0.55),
+        (1.0, [0.012, 0.02, 0.065], [0.035, 0.055, 0.13], [0.10, 0.13, 0.26], 0.20, 1.0),
+    ];
+    let mut a = keys[0];
+    let mut b = keys[keys.len() - 1];
+    for w in keys.windows(2) {
+        if t >= w[0].0 && t <= w[1].0 {
+            a = w[0];
+            b = w[1];
+            break;
+        }
+    }
+    let f = if (b.0 - a.0).abs() < 0.0001 { 0.0 } else { (t - a.0) / (b.0 - a.0) };
+    let mix3 = |x: [f32; 3], y: [f32; 3]| -> [f32; 3] {
+        [lerp(x[0], y[0], f), lerp(x[1], y[1], f), lerp(x[2], y[2], f)]
+    };
+    let top = mix3(a.1, b.1);
+    let horizon = mix3(a.2, b.2);
+    let fog = mix3(a.3, b.3);
+    let sun_strength = lerp(a.4, b.4, f);
+    let star_alpha = lerp(a.5, b.5, f);
+    // The sun rises at 0.25 and sets at 0.75.
+    let ang = (t - 0.25) * std::f32::consts::TAU;
+    let sy = ang.sin();
+    let sx = ang.cos();
+    let sun_dir = V3::new(sx * 0.75, sy, 0.42).norm();
+    let warm = smoothstep(-0.15, 0.12, sy) * (1.0 - smoothstep(0.22, 0.55, sy));
+    let sun_color = [
+        sun_strength * lerp(1.0, 1.15, warm),
+        sun_strength * lerp(0.98, 0.72, warm),
+        sun_strength * lerp(0.90, 0.46, warm),
+    ];
+    let amb_lum = 0.34 + 0.16 * (sun_strength.clamp(0.2, 1.0) - 0.2);
+    let ambient = [
+        amb_lum * lerp(0.70, 1.0, sun_strength),
+        amb_lum * lerp(0.78, 1.0, sun_strength),
+        amb_lum * lerp(1.10, 1.0, sun_strength),
+    ];
+    SkyPalette {
+        top,
+        horizon,
+        fog,
+        sun_dir,
+        sun_color,
+        ambient,
+        star_alpha,
+    }
+}

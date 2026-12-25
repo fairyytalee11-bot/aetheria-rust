@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="icon_bg">#101428</color>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:navigationBarColor">#0A1020</item>
+        <item name="android:statusBarColor">#0A1020</item>
+        <item name="android:windowBackground">#0A1020</item>
+        <item name="android:colorAccent">#FFD98A</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

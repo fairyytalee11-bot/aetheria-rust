@@ -1,0 +1,938 @@
+//! OpenGL ES 2.0 renderer. Draws streamed world chunks, entities, effects and the UI.
+//! The renderer links only against the libraries that exist on every Android device.
+
+#![allow(non_snake_case)]
+
+use crate::game::{EKind, Game, Player, Screen};
+use crate::math::{clamp, lerp, rgba, Mat4, V3};
+use crate::mesh::{MeshBuilder, WorldVertex};
+use crate::ui::{UiBatch, UiVertex};
+use crate::world;
+use std::collections::HashMap;
+use std::ffi::{c_char, c_void};
+use std::ptr;
+
+const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+const GL_DEPTH_BUFFER_BIT: u32 = 0x0100;
+const GL_DEPTH_TEST: u32 = 0x0B71;
+const GL_BLEND: u32 = 0x0BE2;
+const GL_LEQUAL: u32 = 0x0203;
+const GL_SRC_ALPHA: u32 = 0x0302;
+const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+const GL_ARRAY_BUFFER: u32 = 0x8892;
+const GL_ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
+const GL_DYNAMIC_DRAW: u32 = 0x88E8;
+const GL_STATIC_DRAW: u32 = 0x88E4;
+const GL_FLOAT: u32 = 0x1406;
+const GL_UNSIGNED_SHORT: u32 = 0x1403;
+const GL_TRIANGLES: u32 = 0x0004;
+const GL_VERTEX_SHADER: u32 = 0x8B31;
+const GL_FRAGMENT_SHADER: u32 = 0x8B30;
+const GL_COMPILE_STATUS: u32 = 0x8B81;
+const GL_LINK_STATUS: u32 = 0x8B82;
+const GL_FALSE: u8 = 0;
+const GL_TRUE: u8 = 1;
+
+#[link(name = "GLESv2")]
+extern "C" {
+    fn glGetError() -> u32;
+    fn glGetString(name: u32) -> *const c_char;
+    fn glClearColor(r: f32, g: f32, b: f32, a: f32);
+    fn glClear(mask: u32);
+    fn glViewport(x: i32, y: i32, w: i32, h: i32);
+    fn glEnable(cap: u32);
+    fn glDisable(cap: u32);
+    fn glDepthMask(flag: u8);
+    fn glDepthFunc(func: u32);
+    fn glBlendFunc(sf: u32, df: u32);
+    fn glCreateShader(ty: u32) -> u32;
+    fn glShaderSource(shader: u32, count: i32, string: *const *const c_char, length: *const i32);
+    fn glCompileShader(shader: u32);
+    fn glGetShaderiv(shader: u32, pname: u32, params: *mut i32);
+    fn glGetShaderInfoLog(shader: u32, maxlen: i32, len: *mut i32, log: *mut c_char);
+    fn glCreateProgram() -> u32;
+    fn glAttachShader(program: u32, shader: u32);
+    fn glLinkProgram(program: u32);
+    fn glGetProgramiv(program: u32, pname: u32, params: *mut i32);
+    fn glGetProgramInfoLog(program: u32, maxlen: i32, len: *mut i32, log: *mut c_char);
+    fn glUseProgram(program: u32);
+    fn glGetUniformLocation(program: u32, name: *const c_char) -> i32;
+    fn glUniformMatrix4fv(loc: i32, count: i32, transpose: u8, value: *const f32);
+    fn glUniform4f(loc: i32, a: f32, b: f32, c: f32, d: f32);
+    fn glUniform3f(loc: i32, a: f32, b: f32, c: f32);
+    fn glUniform2f(loc: i32, a: f32, b: f32);
+    fn glGetAttribLocation(program: u32, name: *const c_char) -> i32;
+    fn glVertexAttribPointer(index: u32, size: i32, ty: u32, normalized: u8, stride: i32, ptr: *const c_void);
+    fn glEnableVertexAttribArray(index: u32);
+    fn glGenBuffers(n: i32, buffers: *mut u32);
+    fn glBindBuffer(target: u32, buffer: u32);
+    fn glBufferData(target: u32, size: isize, data: *const c_void, usage: u32);
+    fn glDrawElements(mode: u32, count: i32, ty: u32, indices: *const c_void);
+    fn glDrawArrays(mode: u32, first: i32, count: i32);
+    fn glDeleteBuffers(n: i32, buffers: *const u32);
+    fn glDeleteShader(shader: u32);
+}
+
+const WORLD_VS: &str = r#"#version 100
+attribute vec3 a_pos;
+attribute vec3 a_norm;
+attribute vec4 a_color;
+uniform mat4 u_mvp;
+uniform vec3 u_cam_pos;
+varying vec3 v_norm;
+varying vec4 v_color;
+varying float v_dist;
+void main() {
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+    v_norm = a_norm;
+    v_color = a_color;
+    v_dist = distance(a_pos, u_cam_pos);
+}
+"#;
+
+const WORLD_FS: &str = r#"#version 100
+precision mediump float;
+varying vec3 v_norm;
+varying vec4 v_color;
+varying float v_dist;
+uniform vec3 u_sun_dir;
+uniform vec3 u_sun_color;
+uniform vec3 u_ambient;
+uniform vec3 u_fog_color;
+uniform vec2 u_fog;
+void main() {
+    vec3 col;
+    if (dot(v_norm, v_norm) < 0.05) {
+        col = v_color.rgb;
+    } else {
+        vec3 n = normalize(v_norm);
+        float diff = max(dot(n, u_sun_dir), 0.0);
+        float sky = 0.5 + 0.5 * n.y;
+        col = v_color.rgb * (u_ambient + u_sun_color * diff + vec3(0.06, 0.08, 0.12) * sky);
+    }
+    float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
+    f = f * f * (3.0 - 2.0 * f);
+    gl_FragColor = vec4(mix(col, u_fog_color, f), v_color.a);
+}
+"#;
+
+const UI_VS: &str = r#"#version 100
+attribute vec2 a_pos;
+attribute vec4 a_color;
+uniform vec2 u_screen;
+varying vec4 v_color;
+void main() {
+    vec2 p = vec2(a_pos.x / u_screen.x * 2.0 - 1.0, 1.0 - a_pos.y / u_screen.y * 2.0);
+    gl_Position = vec4(p, 0.0, 1.0);
+    v_color = a_color;
+}
+"#;
+const UI_FS: &str = r#"#version 100
+precision mediump float;
+varying vec4 v_color;
+void main() { gl_FragColor = v_color; }
+"#;
+
+fn cstr(s: &'static str) -> *const c_char {
+    s.as_ptr() as *const c_char
+}
+
+unsafe fn compile_shader(ty: u32, src: &str) -> Result<u32, String> {
+    let sh = glCreateShader(ty);
+    let ptr = src.as_ptr() as *const c_char;
+    let len = src.len() as i32;
+    glShaderSource(sh, 1, &ptr, &len);
+    glCompileShader(sh);
+    let mut ok = 0i32;
+    glGetShaderiv(sh, GL_COMPILE_STATUS, &mut ok);
+    if ok == 0 {
+        let mut buf = [0u8; 1024];
+        let mut len = 0i32;
+        glGetShaderInfoLog(sh, buf.len() as i32, &mut len, buf.as_mut_ptr() as *mut c_char);
+        let end = (len as usize).min(buf.len());
+        return Err(format!("shader compile failed: {}", String::from_utf8_lossy(&buf[..end])));
+    }
+    Ok(sh)
+}
+
+unsafe fn link_program(vs: &str, fs: &str) -> Result<u32, String> {
+    let v = compile_shader(GL_VERTEX_SHADER, vs)?;
+    let f = compile_shader(GL_FRAGMENT_SHADER, fs)?;
+    let p = glCreateProgram();
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glLinkProgram(p);
+    let mut ok = 0i32;
+    glGetProgramiv(p, GL_LINK_STATUS, &mut ok);
+    if ok == 0 {
+        let mut buf = [0u8; 1024];
+        let mut len = 0i32;
+        glGetProgramInfoLog(p, buf.len() as i32, &mut len, buf.as_mut_ptr() as *mut c_char);
+        let end = (len as usize).min(buf.len());
+        return Err(format!("program link failed: {}", String::from_utf8_lossy(&buf[..end])));
+    }
+    glDeleteShader(v);
+    glDeleteShader(f);
+    Ok(p)
+}
+
+struct GpuChunk {
+    vbo: u32,
+    ibo: u32,
+    count: i32,
+}
+
+pub struct Renderer {
+    world_prog: u32,
+    ui_prog: u32,
+    a_w_pos: i32,
+    a_w_norm: i32,
+    a_w_color: i32,
+    a_u_pos: i32,
+    a_u_color: i32,
+    u_mvp: i32,
+    u_sun_dir: i32,
+    u_sun_color: i32,
+    u_ambient: i32,
+    u_fog_color: i32,
+    u_fog: i32,
+    u_cam_pos: i32,
+    u_screen: i32,
+    dyn_vbo: u32,
+    ui_vbo: u32,
+    chunks: HashMap<(i32, i32), GpuChunk>,
+    last_generation: u64,
+    last_generation_known: bool,
+    opaque: Vec<WorldVertex>,
+    alpha: Vec<WorldVertex>,
+    ui_batch: UiBatch,
+}
+
+impl Renderer {
+    pub fn new() -> Result<Renderer, String> {
+        unsafe {
+            let version = glGetString(0x1F02);
+            let rend = glGetString(0x1F01);
+            let vs = if version.is_null() { "?".to_string() } else { std::ffi::CStr::from_ptr(version as *const c_char).to_string_lossy().to_string() };
+            let rs = if rend.is_null() { "?".to_string() } else { std::ffi::CStr::from_ptr(rend as *const c_char).to_string_lossy().to_string() };
+            crate::android::log(&format!("GL: {rs} / {vs}"));
+            let world_prog = link_program(WORLD_VS, WORLD_FS)?;
+            let ui_prog = link_program(UI_VS, UI_FS)?;
+            let mut dyn_vbo = 0u32;
+            let mut ui_vbo = 0u32;
+            glGenBuffers(1, &mut dyn_vbo);
+            glGenBuffers(1, &mut ui_vbo);
+            Ok(Renderer {
+                world_prog,
+                ui_prog,
+                a_w_pos: glGetAttribLocation(world_prog, cstr("a_pos\0")),
+                a_w_norm: glGetAttribLocation(world_prog, cstr("a_norm\0")),
+                a_w_color: glGetAttribLocation(world_prog, cstr("a_color\0")),
+                a_u_pos: glGetAttribLocation(ui_prog, cstr("a_pos\0")),
+                a_u_color: glGetAttribLocation(ui_prog, cstr("a_color\0")),
+                u_mvp: glGetUniformLocation(world_prog, cstr("u_mvp\0")),
+                u_sun_dir: glGetUniformLocation(world_prog, cstr("u_sun_dir\0")),
+                u_sun_color: glGetUniformLocation(world_prog, cstr("u_sun_color\0")),
+                u_ambient: glGetUniformLocation(world_prog, cstr("u_ambient\0")),
+                u_fog_color: glGetUniformLocation(world_prog, cstr("u_fog_color\0")),
+                u_fog: glGetUniformLocation(world_prog, cstr("u_fog\0")),
+                u_cam_pos: glGetUniformLocation(world_prog, cstr("u_cam_pos\0")),
+                u_screen: glGetUniformLocation(ui_prog, cstr("u_screen\0")),
+                dyn_vbo,
+                ui_vbo,
+                chunks: HashMap::new(),
+                last_generation: 0,
+                last_generation_known: false,
+                opaque: Vec::with_capacity(18_000),
+                alpha: Vec::with_capacity(8_000),
+                ui_batch: UiBatch::new(),
+            })
+        }
+    }
+
+    fn clear_chunks(&mut self) {
+        unsafe {
+            for (_, c) in self.chunks.drain() {
+                glDeleteBuffers(1, &c.vbo);
+                glDeleteBuffers(1, &c.ibo);
+            }
+        }
+    }
+
+    fn ensure_chunks(&mut self, g: &Game) {
+        if !self.last_generation_known || self.last_generation != g.world_generation {
+            self.clear_chunks();
+            self.last_generation_known = true;
+            self.last_generation = g.world_generation;
+        }
+        let focus = g.focus_point();
+        let pcx = (focus.x / world::CHUNK).floor() as i32;
+        let pcz = (focus.z / world::CHUNK).floor() as i32;
+        const R: i32 = 4;
+        let mut missing: Vec<(i32, i32, i32)> = Vec::new();
+        for dz in -R..=R {
+            for dx in -R..=R {
+                if dx * dx + dz * dz > R * R + 3 {
+                    continue;
+                }
+                let key = (pcx + dx, pcz + dz);
+                if !self.chunks.contains_key(&key) {
+                    missing.push((dx * dx + dz * dz, key.0, key.1));
+                }
+            }
+        }
+        missing.sort_unstable();
+        let quota = if self.chunks.is_empty() { 30 } else { 3 };
+        for (d2, cx, cz) in missing.into_iter().take(quota) {
+            let mesh = world::build_chunk(cx, cz);
+            if mesh.verts.is_empty() || mesh.idx.is_empty() {
+                continue;
+            }
+            let mut vbo = 0u32;
+            let mut ibo = 0u32;
+            unsafe {
+                glGenBuffers(1, &mut vbo);
+                glGenBuffers(1, &mut ibo);
+                glBindBuffer(GL_ARRAY_BUFFER, vbo);
+                glBufferData(GL_ARRAY_BUFFER, (mesh.verts.len() * std::mem::size_of::<WorldVertex>()) as isize, mesh.verts.as_ptr() as *const c_void, GL_STATIC_DRAW);
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ibo);
+                glBufferData(GL_ELEMENT_ARRAY_BUFFER, (mesh.idx.len() * 2) as isize, mesh.idx.as_ptr() as *const c_void, GL_STATIC_DRAW);
+            }
+            self.chunks.insert((cx, cz), GpuChunk { vbo, ibo, count: mesh.idx.len() as i32 });
+            let _ = d2;
+        }
+        // Unload distant chunks.
+        let keep = R + 1;
+        let mut drop_keys = Vec::new();
+        for &(cx, cz) in self.chunks.keys() {
+            if (cx - pcx).abs() > keep || (cz - pcz).abs() > keep {
+                drop_keys.push((cx, cz));
+            }
+        }
+        for k in drop_keys {
+            if let Some(c) = self.chunks.remove(&k) {
+                unsafe {
+                    glDeleteBuffers(1, &c.vbo);
+                    glDeleteBuffers(1, &c.ibo);
+                }
+            }
+        }
+    }
+
+    fn set_world_attribs(&self) {
+        unsafe {
+            let stride = std::mem::size_of::<WorldVertex>() as i32;
+            if self.a_w_pos >= 0 {
+                glEnableVertexAttribArray(self.a_w_pos as u32);
+                glVertexAttribPointer(self.a_w_pos as u32, 3, GL_FLOAT, GL_FALSE, stride, 0 as *const c_void);
+            }
+            if self.a_w_norm >= 0 {
+                glEnableVertexAttribArray(self.a_w_norm as u32);
+                glVertexAttribPointer(self.a_w_norm as u32, 3, GL_FLOAT, GL_FALSE, stride, 12 as *const c_void);
+            }
+            if self.a_w_color >= 0 {
+                glEnableVertexAttribArray(self.a_w_color as u32);
+                glVertexAttribPointer(self.a_w_color as u32, 4, GL_FLOAT, GL_FALSE, stride, 24 as *const c_void);
+            }
+        }
+    }
+
+    fn upload_verts(&mut self, which: u32, verts: &[WorldVertex]) {
+        unsafe {
+            glBindBuffer(GL_ARRAY_BUFFER, which);
+            if verts.is_empty() {
+                glBufferData(GL_ARRAY_BUFFER, 0, ptr::null(), GL_DYNAMIC_DRAW);
+            } else {
+                glBufferData(GL_ARRAY_BUFFER, (verts.len() * std::mem::size_of::<WorldVertex>()) as isize, verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+            }
+        }
+    }
+
+    pub fn render(&mut self, g: &Game, w: i32, h: i32) {
+        if w <= 1 || h <= 1 {
+            return;
+        }
+        self.ensure_chunks(g);
+        let pal = &g.sky;
+        unsafe {
+            glViewport(0, 0, w, h);
+            glClearColor(pal.fog[0], pal.fog[1], pal.fog[2], 1.0);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+            // ---- sky (2D) ----
+            self.ui_batch.clear();
+            g.build_sky(&mut self.ui_batch);
+            let sky_len = self.ui_batch.v.len();
+            draw_ui_slice(self.ui_prog, self.ui_vbo, self.a_u_pos, self.a_u_color, self.u_screen, &self.ui_batch.v[..sky_len], w as f32, h as f32);
+
+            // ---- build entity geometry for this frame ----
+            self.opaque.clear();
+            self.alpha.clear();
+            build_dynamic(g, &mut self.opaque, &mut self.alpha);
+            let opaque_verts = std::mem::take(&mut self.opaque);
+            let alpha_verts = std::mem::take(&mut self.alpha);
+            let vt_size = std::mem::size_of::<WorldVertex>() as isize;
+
+            // ---- world program + shared uniforms ----
+            glUseProgram(self.world_prog);
+            let vp: Mat4 = g.view_proj;
+            glUniformMatrix4fv(self.u_mvp, 1, GL_FALSE, vp.m.as_ptr());
+            glUniform3f(self.u_sun_dir, pal.sun_dir.x, pal.sun_dir.y, pal.sun_dir.z);
+            glUniform3f(self.u_sun_color, pal.sun_color[0], pal.sun_color[1], pal.sun_color[2]);
+            glUniform3f(self.u_ambient, pal.ambient[0], pal.ambient[1], pal.ambient[2]);
+            glUniform3f(self.u_fog_color, pal.fog[0], pal.fog[1], pal.fog[2]);
+            glUniform2f(self.u_fog, 120.0, 270.0);
+            glUniform3f(self.u_cam_pos, g.cam_pos.x, g.cam_pos.y, g.cam_pos.z);
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_LEQUAL);
+            glDepthMask(1);
+            glDisable(GL_BLEND);
+
+            // ---- static chunks ----
+            for c in self.chunks.values() {
+                glBindBuffer(GL_ARRAY_BUFFER, c.vbo);
+                self.set_world_attribs();
+                glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, c.ibo);
+                glDrawElements(GL_TRIANGLES, c.count, GL_UNSIGNED_SHORT, ptr::null());
+            }
+
+            // ---- opaque dynamic geometry (player, foes, NPC, loot, sky isles, beacons) ----
+            if !opaque_verts.is_empty() {
+                glBindBuffer(GL_ARRAY_BUFFER, self.dyn_vbo);
+                glBufferData(GL_ARRAY_BUFFER, opaque_verts.len() as isize * vt_size, opaque_verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+                self.set_world_attribs();
+                glDrawArrays(GL_TRIANGLES, 0, opaque_verts.len() as i32);
+            }
+
+            // ---- transparent geometry: water, shadows, rings, particles, glows ----
+            if !alpha_verts.is_empty() {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                glDepthMask(0);
+                glBindBuffer(GL_ARRAY_BUFFER, self.dyn_vbo);
+                glBufferData(GL_ARRAY_BUFFER, alpha_verts.len() as isize * vt_size, alpha_verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+                self.set_world_attribs();
+                glDrawArrays(GL_TRIANGLES, 0, alpha_verts.len() as i32);
+                glDepthMask(1);
+            }
+            self.opaque = opaque_verts;
+            self.alpha = alpha_verts;
+            self.opaque.clear();
+            self.alpha.clear();
+
+            // ---- HUD / menus (2D over everything; the sky part stays behind the world) ----
+            g.build_ui(&mut self.ui_batch);
+            let ui_tail = &self.ui_batch.v[sky_len.min(self.ui_batch.v.len())..];
+            draw_ui_slice(self.ui_prog, self.ui_vbo, self.a_u_pos, self.a_u_color, self.u_screen, ui_tail, w as f32, h as f32);
+            glEnable(GL_DEPTH_TEST);
+            glDepthMask(1);
+            glDisable(GL_BLEND);
+            let _ = glGetError();
+        }
+    }
+}
+
+impl Drop for Renderer {
+    fn drop(&mut self) {
+        self.clear_chunks();
+        unsafe {
+            glDeleteBuffers(1, &self.dyn_vbo);
+            glDeleteBuffers(1, &self.ui_vbo);
+        }
+    }
+}
+
+unsafe fn draw_ui_slice(prog: u32, vbo: u32, a_pos: i32, a_color: i32, u_screen: i32, verts: &[UiVertex], w: f32, h: f32) {
+    if verts.is_empty() {
+        return;
+    }
+    glUseProgram(prog);
+    glUniform2f(u_screen, w, h);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(0);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBindBuffer(GL_ARRAY_BUFFER, vbo);
+    glBufferData(GL_ARRAY_BUFFER, (verts.len() * std::mem::size_of::<UiVertex>()) as isize, verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+    let stride = std::mem::size_of::<UiVertex>() as i32;
+    if a_pos >= 0 {
+        glEnableVertexAttribArray(a_pos as u32);
+        glVertexAttribPointer(a_pos as u32, 2, GL_FLOAT, GL_FALSE, stride, 0 as *const c_void);
+    }
+    if a_color >= 0 {
+        glEnableVertexAttribArray(a_color as u32);
+        glVertexAttribPointer(a_color as u32, 4, GL_FLOAT, GL_FALSE, stride, 8 as *const c_void);
+    }
+    glDrawArrays(GL_TRIANGLES, 0, verts.len() as i32);
+    glDepthMask(1);
+    glEnable(GL_DEPTH_TEST);
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic geometry helpers
+// ---------------------------------------------------------------------------
+
+fn add_mb(out: &mut Vec<WorldVertex>, mb: MeshBuilder) {
+    mb.finish().append_to(out);
+}
+
+fn lighten(c: [f32; 4], t: f32) -> [f32; 4] {
+    let t = clamp(t, 0.0, 1.0);
+    [lerp(c[0], 1.0, t), lerp(c[1], 0.95, t), lerp(c[2], 0.85, t), c[3]]
+}
+
+fn add_octahedron(out: &mut Vec<WorldVertex>, c: V3, rx: f32, ry: f32, rz: f32, col: [f32; 4]) {
+    let top = c + V3::new(0.0, ry, 0.0);
+    let bot = c - V3::new(0.0, ry, 0.0);
+    let p = [
+        c + V3::new(rx, 0.0, 0.0),
+        c + V3::new(0.0, 0.0, rz),
+        c - V3::new(rx, 0.0, 0.0),
+        c - V3::new(0.0, 0.0, rz),
+    ];
+    let n = V3::ZERO;
+    for i in 0..4 {
+        let a = p[i];
+        let b = p[(i + 1) % 4];
+        for tri in [[top, a, b], [bot, b, a]] {
+            out.push(WorldVertex::new(tri[0], n, col));
+            out.push(WorldVertex::new(tri[1], n, col));
+            out.push(WorldVertex::new(tri[2], n, col));
+        }
+    }
+}
+
+fn add_quad_flat(out: &mut Vec<WorldVertex>, a: V3, b: V3, c: V3, d: V3, col: [f32; 4], norm: V3) {
+    out.push(WorldVertex::new(a, norm, col));
+    out.push(WorldVertex::new(b, norm, col));
+    out.push(WorldVertex::new(c, norm, col));
+    out.push(WorldVertex::new(a, norm, col));
+    out.push(WorldVertex::new(c, norm, col));
+    out.push(WorldVertex::new(d, norm, col));
+}
+
+fn add_billboard(out: &mut Vec<WorldVertex>, c: V3, right: V3, up: V3, size: f32, col: [f32; 4]) {
+    let r = right * size;
+    let u = up * size;
+    let n = V3::ZERO;
+    let a = c - r - u;
+    let b = c + r - u;
+    let cc = c + r + u;
+    let d = c - r + u;
+    out.push(WorldVertex::new(a, n, col));
+    out.push(WorldVertex::new(b, n, col));
+    out.push(WorldVertex::new(cc, n, col));
+    out.push(WorldVertex::new(a, n, col));
+    out.push(WorldVertex::new(cc, n, col));
+    out.push(WorldVertex::new(d, n, col));
+}
+
+fn add_shadow(out: &mut Vec<WorldVertex>, x: f32, z: f32, y: f32, rx: f32, rz: f32, alpha: f32) {
+    let c = V3::new(x, y, z);
+    let segs = 12;
+    let col = [0.0, 0.0, 0.02, alpha];
+    for i in 0..segs {
+        let a0 = i as f32 / segs as f32 * std::f32::consts::TAU;
+        let a1 = (i + 1) as f32 / segs as f32 * std::f32::consts::TAU;
+        let p0 = V3::new(x + a0.cos() * rx, y, z + a0.sin() * rz);
+        let p1 = V3::new(x + a1.cos() * rx, y, z + a1.sin() * rz);
+        out.push(WorldVertex::new(c, V3::ZERO, col));
+        out.push(WorldVertex::new(p0, V3::ZERO, col));
+        out.push(WorldVertex::new(p1, V3::ZERO, col));
+    }
+}
+
+fn add_ground_ring(out: &mut Vec<WorldVertex>, c: V3, radius: f32, thick: f32, col: [f32; 4], segs: usize) {
+    let r0 = (radius - thick * 0.5).max(0.05);
+    let r1 = radius + thick * 0.5;
+    let n = V3::ZERO;
+    for i in 0..segs {
+        let a0 = i as f32 / segs as f32 * std::f32::consts::TAU;
+        let a1 = (i + 1) as f32 / segs as f32 * std::f32::consts::TAU;
+        let a = V3::new(c.x + a0.cos() * r0, c.y, c.z + a0.sin() * r0);
+        let b = V3::new(c.x + a0.cos() * r1, c.y, c.z + a0.sin() * r1);
+        let d = V3::new(c.x + a1.cos() * r1, c.y, c.z + a1.sin() * r1);
+        let e = V3::new(c.x + a1.cos() * r0, c.y, c.z + a1.sin() * r0);
+        out.push(WorldVertex::new(a, n, col));
+        out.push(WorldVertex::new(b, n, col));
+        out.push(WorldVertex::new(d, n, col));
+        out.push(WorldVertex::new(a, n, col));
+        out.push(WorldVertex::new(d, n, col));
+        out.push(WorldVertex::new(e, n, col));
+    }
+}
+
+fn add_water(out: &mut Vec<WorldVertex>, center: V3) {
+    let n = 6;
+    let size = 1800.0;
+    let cell = size / n as f32;
+    let x0 = center.x - size * 0.5;
+    let z0 = center.z - size * 0.5;
+    let y = 0.025;
+    for j in 0..n {
+        for i in 0..n {
+            let c = if (i + j) % 2 == 0 { [0.045, 0.21, 0.40, 0.82] } else { [0.05, 0.235, 0.44, 0.82] };
+            let a = V3::new(x0 + i as f32 * cell, y, z0 + j as f32 * cell);
+            let b = V3::new(a.x + cell, y, a.z);
+            let d = V3::new(a.x + cell, y, a.z + cell);
+            let e = V3::new(a.x, y, a.z + cell);
+            add_quad_flat(out, a, b, d, e, c, V3::UP);
+        }
+    }
+}
+
+fn limb(mb: &mut MeshBuilder, base: V3, r: V3, u: V3, f: V3, side_x: f32, joint_y: f32, angle: f32, half_w: f32, half_len: f32, half_d: f32, col: [f32; 4]) -> (V3, V3) {
+    let joint = base + r * side_x + u * joint_y;
+    let ay = (u * angle.cos() + f * angle.sin()) * half_len;
+    let c = joint - ay;
+    mb.box_axes(c, r * half_w, ay, f * half_d, col);
+    (joint, joint - ay * 2.0)
+}
+
+fn build_player(out: &mut Vec<WorldVertex>, p: &Player, _time: f32) {
+    let mut mb = MeshBuilder::new();
+    let base = V3::new(p.pos.x, p.pos.y, p.pos.z);
+    let f = V3::new(p.yaw.sin(), 0.0, p.yaw.cos()).norm();
+    let r = V3::new(p.yaw.cos(), 0.0, -p.yaw.sin());
+    let u = V3::UP;
+    let speed = (p.vel.x * p.vel.x + p.vel.z * p.vel.z).sqrt();
+    let move_f = clamp(speed / 6.0, 0.0, 1.25);
+    let phase = p.anim_t * 9.0;
+    let swing = phase.sin() * 0.62 * move_f.min(1.0);
+    let mut arm_r = -swing * 0.85;
+    let mut arm_l = swing * 0.85;
+    let mut leg_l = swing;
+    let mut leg_r = -swing;
+    let mut lean = 0.06 * move_f;
+    let mut bob = (phase * 2.0).sin().abs() * 0.045 * move_f;
+    if p.fly {
+        leg_l = 0.15;
+        leg_r = -0.14;
+        arm_l = -0.45;
+        arm_r = 0.45;
+        lean = 0.5;
+        bob = 0.0;
+    }
+    if let Some(a) = &p.attack {
+        let at = clamp(a.t / a.dur, 0.0, 1.0);
+        let k = (at * std::f32::consts::PI).sin();
+        arm_r = match a.kind {
+            0 => 1.7 * k,
+            1 => 0.35 * k + 1.35 * k,
+            2 => 2.25 * k,
+            _ => 1.35 * k,
+        };
+        arm_l = -0.55 * k;
+        leg_l *= 0.35;
+        leg_r *= 0.35;
+        lean += 0.16 * k;
+    }
+    if p.dodge_t > 0.0 {
+        lean = 0.75;
+        leg_l = -0.5;
+        leg_r = 0.55;
+    }
+    let tunic = rgba(0x2D6E94, 1.0);
+    let tunic_dark = rgba(0x1E4A68, 1.0);
+    let pants = rgba(0x222A42, 1.0);
+    let skin = rgba(0xE9B88E, 1.0);
+    let boot = rgba(0x4A3223, 1.0);
+    let cape = rgba(0xA5262C, 1.0);
+    let gold = rgba(0xE8B450, 1.0);
+    let hair = rgba(0x2E1E16, 1.0);
+
+    let off = |b: V3, rr: f32, uu: f32, ff: f32| b + r * rr + u * uu + f * ff;
+    // cape swings back a little while moving
+    let cape_c = off(base, 0.0, 1.12 + bob * 0.5, -0.21) - f * (lean * 0.35);
+    let cape_ay = u * 0.36 + f * (0.10 + 0.22 * move_f + if p.fly { 0.35 } else { 0.0 }) * (-1.0);
+    mb.box_axes(cape_c, r * 0.29, cape_ay, f * 0.035, cape);
+    // torso and belt
+    let torso_c = off(base, 0.0, 1.22 + bob, lean * 0.30);
+    mb.box_axes(torso_c, r * 0.29, u * 0.34, f * 0.165, tunic);
+    mb.box_axes(off(base, 0.0, 0.93 + bob, lean * 0.22), r * 0.305, u * 0.055, f * 0.18, gold);
+    mb.box_axes(off(base, 0.0, 1.30 + bob, 0.172 + lean * 0.3), r * 0.075, u * 0.10, f * 0.02, gold);
+    // legs and boots
+    let (_, foot_l) = limb(&mut mb, base, r, u, f, -0.16, 0.92 + bob * 0.5, leg_l, 0.125, 0.43, 0.13, pants);
+    let (_, foot_r) = limb(&mut mb, base, r, u, f, 0.16, 0.92 + bob * 0.5, leg_r, 0.125, 0.43, 0.13, pants);
+    mb.box_axes(foot_l + u * 0.02 + f * 0.06, r * 0.13, u * 0.10, f * 0.20, boot);
+    mb.box_axes(foot_r + u * 0.02 + f * 0.06, r * 0.13, u * 0.10, f * 0.20, boot);
+    // arms, sleeves, hands
+    let (jl, hand_l) = limb(&mut mb, base, r, u, f, -0.36, 1.47 + bob, arm_l, 0.10, 0.33, 0.11, tunic_dark);
+    let (jr, hand_r) = limb(&mut mb, base, r, u, f, 0.36, 1.47 + bob, arm_r, 0.10, 0.33, 0.11, tunic_dark);
+    let _ = (jl, jr);
+    mb.ellipsoid(hand_l, V3::splat(0.085), 5, 3, skin, 0.0);
+    mb.ellipsoid(hand_r, V3::splat(0.085), 5, 3, skin, 0.0);
+    // head, hair and circlet
+    let head_c = off(base, 0.0, 1.74 + bob, 0.03 + lean * 0.45);
+    mb.ellipsoid(head_c, V3::new(0.20, 0.22, 0.20), 8, 5, skin, 0.0);
+    mb.ellipsoid(head_c + u * 0.10 - f * 0.045, V3::new(0.215, 0.145, 0.22), 8, 4, hair, 0.0);
+    mb.box_axes(head_c + u * 0.065 + f * 0.187, r * 0.175, u * 0.024, f * 0.024, gold);
+    mb.box_axes(head_c - r * 0.075 + f * 0.192 + u * 0.005, r * 0.026, u * 0.025, f * 0.018, [0.12, 0.10, 0.12, 1.0]);
+    mb.box_axes(head_c + r * 0.075 + f * 0.192 + u * 0.005, r * 0.026, u * 0.025, f * 0.018, [0.12, 0.10, 0.12, 1.0]);
+    // soft white glow while invulnerable after a hit
+    if p.invuln > 0.25 {
+        let a = ((p.invuln - 0.25) * 1.5).clamp(0.0, 0.5);
+        add_octahedron_glow(&mut mb, base + u * 1.1, 0.05, 0.05, 0.05, [1.0, 0.9, 0.65, a]);
+    }
+    add_mb(out, mb);
+}
+
+fn add_octahedron_glow(_mb: &mut MeshBuilder, _c: V3, _rx: f32, _ry: f32, _rz: f32, _col: [f32; 4]) {
+    // Reserved for small glow accents; kept empty to keep the body mesh indexed.
+}
+
+#[allow(dead_code)]
+fn _keep_imports(_: Screen) {}
+
+fn build_goblin(out: &mut Vec<WorldVertex>, pos: V3, yaw: f32, brute: bool, flash: f32, anim: f32, windup: f32) {
+    let mut mb = MeshBuilder::new();
+    let base = V3::new(pos.x, pos.y, pos.z);
+    let f = V3::new(yaw.sin(), 0.0, yaw.cos()).norm();
+    let r = V3::new(yaw.cos(), 0.0, -yaw.sin());
+    let u = V3::UP;
+    let s = if brute { 1.42 } else { 1.0 };
+    let phase = anim * 6.4;
+    let swing = phase.sin() * 0.42;
+    let mut arm_r = -swing + if windup > 0.0 { 2.35 } else { 0.15 };
+    let arm_l = swing * 0.7 - 0.15;
+    let leg_l = swing;
+    let leg_r = -swing;
+    let dark_skin = if brute { rgba(0x5A6B4C, 1.0) } else { rgba(0x53643B, 1.0) };
+    let armor = if brute { rgba(0x2A3552, 1.0) } else { rgba(0x4A2436, 1.0) };
+    let leather = rgba(0x33231A, 1.0);
+    let bone = rgba(0xD9CFA6, 1.0);
+    let eye = [1.0, 0.36, 0.22, 1.0];
+    let skin = lighten(dark_skin, flash * 0.65);
+    let arm = lighten(armor, flash * 0.65);
+    let leather = lighten(leather, flash * 0.65);
+    let bone = lighten(bone, flash * 0.5);
+    let off = |lx: f32, ly: f32, lz: f32| base + r * (lx * s) + u * (ly * s) + f * (lz * s);
+
+    // legs
+    let (_, foot_l) = limb(&mut mb, base, r, u, f, -0.17 * s, 0.80 * s, leg_l, 0.135 * s, 0.38 * s, 0.14 * s, leather);
+    let (_, foot_r) = limb(&mut mb, base, r, u, f, 0.17 * s, 0.80 * s, leg_r, 0.135 * s, 0.38 * s, 0.14 * s, leather);
+    mb.box_axes(foot_l + u * 0.02 * s + f * 0.06 * s, r * (0.15 * s), u * (0.10 * s), f * (0.22 * s), armor);
+    mb.box_axes(foot_r + u * 0.02 * s + f * 0.06 * s, r * (0.15 * s), u * (0.10 * s), f * (0.22 * s), armor);
+    // belly and chest
+    if brute {
+        mb.ellipsoid(off(0.0, 1.02, 0.02), V3::new(0.38 * s, 0.35 * s, 0.32 * s), 8, 5, armor, 0.0);
+    }
+    mb.box_axes(off(0.0, 1.20, 0.03), r * (0.29 * s), u * (0.32 * s), f * (0.20 * s), arm);
+    mb.box_axes(off(0.0, 0.90, 0.0), r * (0.31 * s), u * (0.055 * s), f * (0.215 * s), leather);
+    if brute {
+        mb.ellipsoid(off(-0.43, 1.42, 0.0), V3::splat(0.22 * s), 7, 4, skin, 0.0);
+        mb.ellipsoid(off(0.43, 1.42, 0.0), V3::splat(0.22 * s), 7, 4, skin, 0.0);
+    }
+    // arms
+    let (jl, hand_l) = limb(&mut mb, base, r, u, f, -0.35 * s, 1.39 * s, arm_l, 0.105 * s, 0.32 * s, 0.11 * s, arm);
+    let (_, hand_r) = limb(&mut mb, base, r, u, f, 0.35 * s, 1.39 * s, arm_r, 0.105 * s, 0.32 * s, 0.11 * s, arm);
+    let _ = jl;
+    mb.ellipsoid(hand_l, V3::splat(0.10 * s), 5, 3, skin, 0.0);
+    mb.ellipsoid(hand_r, V3::splat(0.10 * s), 5, 3, skin, 0.0);
+    // head
+    let hc = off(0.0, 1.62, 0.10);
+    mb.ellipsoid(hc, V3::new(0.215 * s, 0.20 * s, 0.22 * s), 8, 5, skin, 0.0);
+    // jaw
+    mb.box_axes(off(0.0, 1.53, 0.23), r * (0.15 * s), u * (0.07 * s), f * (0.10 * s), skin);
+    // ears / horns
+    mb.beam(off(-0.16, 1.70, 0.03), off(-0.32, 1.86, -0.03), 0.045 * s, bone);
+    mb.beam(off(0.16, 1.70, 0.03), off(0.32, 1.86, -0.03), 0.045 * s, bone);
+    // tusks: bigger on the brute
+    let tusk = if brute { 0.30 } else { 0.13 };
+    mb.beam(off(-0.10, 1.51, 0.28), off(-0.17, 1.51 + tusk, 0.36 + tusk * 0.4), 0.035 * s, bone);
+    mb.beam(off(0.10, 1.51, 0.28), off(0.17, 1.51 + tusk, 0.36 + tusk * 0.4), 0.035 * s, bone);
+    // glowing eyes
+    mb.box_axes(off(-0.078, 1.65, 0.30), r * (0.028 * s), u * (0.024 * s), f * (0.02 * s), eye);
+    mb.box_axes(off(0.078, 1.65, 0.30), r * (0.028 * s), u * (0.024 * s), f * (0.02 * s), eye);
+    // club or cleaver in the right hand
+    let club_dir = if windup > 0.0 {
+        (u * 0.85 - f * 0.35 + r * 0.25).norm()
+    } else {
+        (u * 0.35 + f * 0.85 + r * 0.25).norm()
+    };
+    let c0 = hand_r - club_dir * (0.25 * s);
+    let c1 = hand_r + club_dir * (if brute { 1.05 } else { 0.85 } * s);
+    mb.beam(c0, c1, (if brute { 0.075 } else { 0.05 }) * s, leather);
+    if brute {
+        mb.ellipsoid(c1, V3::new(0.23 * s, 0.27 * s, 0.23 * s), 7, 4, rgba(0x57525C, 1.0), 0.0);
+        mb.beam(c1 - u * 0.16 * s, c1 + u * 0.16 * s, 0.05 * s, rgba(0x8E8896, 1.0));
+    } else {
+        mb.box_axes(c1, r * (0.18 * s), club_dir * (0.22 * s), club_dir.cross(r).norm() * (0.05 * s), rgba(0x8D8B92, 1.0));
+    }
+    add_mb(out, mb);
+}
+
+fn build_wisp(out: &mut Vec<WorldVertex>, pos: V3, phase: f32, flash: f32, aggro: bool) {
+    let mut mb = MeshBuilder::new();
+    let c = pos;
+    let core = lighten(rgba(0x2A1550, 1.0), flash * 0.7);
+    mb.ellipsoid(c, V3::new(0.46, 0.46, 0.46), 10, 6, core, 0.0);
+    mb.ellipsoid(c, V3::new(0.28, 0.28, 0.28), 8, 5, lighten(rgba(0x8E58D8, 1.0), flash * 0.5), 0.0);
+    // eyes
+    let f = V3::new(phase.cos() * 0.35, 0.0, phase.sin() * 0.35);
+    let ec = c + f + V3::new(0.0, 0.05, 0.0);
+    let right = V3::new(1.0, 0.0, 0.0);
+    mb.box_axes(ec - right * 0.11 + V3::new(0.0, 0.0, 0.3), right * 0.045, V3::UP * 0.035, V3::new(0.0, 0.0, 0.035), [1.0, 0.42, 0.3, 1.0]);
+    mb.box_axes(ec + right * 0.11 + V3::new(0.0, 0.0, 0.3), right * 0.045, V3::UP * 0.035, V3::new(0.0, 0.0, 0.035), [1.0, 0.42, 0.3, 1.0]);
+    add_mb(out, mb);
+    // orbiting shards
+    for k in 0..3 {
+        let a = phase * (if aggro { 2.4 } else { 1.2 }) + k as f32 * 2.094;
+        let p = c + V3::new(a.cos() * 0.80, (a * 1.3).sin() * 0.30, a.sin() * 0.80);
+        add_octahedron(out, p, 0.12, 0.18, 0.12, [0.72, 0.48, 1.0, 0.95]);
+    }
+}
+
+fn build_npc(out: &mut Vec<WorldVertex>, pos: V3, yaw: f32, time: f32, marker: bool) {
+    let mut mb = MeshBuilder::new();
+    let base = pos;
+    let f = V3::new(yaw.sin(), 0.0, yaw.cos());
+    let r = V3::new(yaw.cos(), 0.0, -yaw.sin());
+    let u = V3::UP;
+    let robe = rgba(0x443575, 1.0);
+    let robe_dark = rgba(0x2C2352, 1.0);
+    let trim = rgba(0xE4B95A, 1.0);
+    let skin = rgba(0xE3B58B, 1.0);
+    let beard = rgba(0xECE8E0, 1.0);
+    mb.cone(base, 0.44, 1.18, 9, robe);
+    mb.ellipsoid(base + u * 1.22, V3::new(0.31, 0.36, 0.24), 8, 5, robe_dark, 0.0);
+    mb.box_axes(base + u * 1.00 + f * 0.02, r * 0.40, u * 0.055, f * 0.27, trim);
+    // arms folded in front
+    mb.beam(base + r * 0.30 + u * 1.36, base + f * 0.24 + r * 0.08 + u * 1.18, 0.10, robe_dark);
+    mb.beam(base - r * 0.30 + u * 1.36, base + f * 0.24 - r * 0.08 + u * 1.18, 0.10, robe_dark);
+    // head, hood, beard
+    let hc = base + u * 1.76 + f * 0.03;
+    mb.ellipsoid(hc, V3::new(0.185, 0.21, 0.19), 8, 5, skin, 0.0);
+    mb.ellipsoid(hc + u * 0.11 - f * 0.05, V3::new(0.235, 0.17, 0.23), 8, 4, robe, 0.0);
+    mb.ellipsoid(hc + u * -0.20 + f * 0.10, V3::new(0.15, 0.25, 0.12), 7, 4, beard, 0.0);
+    mb.box_axes(hc - r * 0.07 + f * 0.18 + u * 0.02, r * 0.025, u * 0.022, f * 0.018, [0.12, 0.10, 0.14, 1.0]);
+    mb.box_axes(hc + r * 0.07 + f * 0.18 + u * 0.02, r * 0.025, u * 0.022, f * 0.018, [0.12, 0.10, 0.14, 1.0]);
+    // staff
+    let sp = base + r * 0.46 + f * 0.18;
+    let stop = sp + u * 2.2 + r * 0.05;
+    mb.beam(sp, stop, 0.042, rgba(0x5B3E28, 1.0));
+    add_mb(out, mb);
+    add_octahedron(out, stop + u * 0.16, 0.12, 0.22, 0.12, [1.0, 0.86, 0.48, 1.0]);
+    if marker {
+        let p = base + u * (2.55 + (time * 2.2).sin() * 0.10) + r * 0.0;
+        add_octahedron(out, p, 0.15, 0.30, 0.15, [1.0, 0.82, 0.30, 1.0]);
+        add_octahedron(out, p, 0.065, 0.14, 0.065, [1.0, 1.0, 0.86, 1.0]);
+    }
+}
+
+fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldVertex>) {
+    let focus = g.focus_point();
+    let cam_f = (g.cam_target - g.cam_pos).norm();
+    let mut cam_r = cam_f.cross(V3::UP).norm();
+    if cam_r.len() < 0.01 {
+        cam_r = V3::new(1.0, 0.0, 0.0);
+    }
+    let cam_u = cam_r.cross(cam_f).norm();
+
+    // Distant floating islands.
+    world::add_sky_isles(opaque, focus.x, focus.z, 2);
+
+    // Water surface first in the transparent list.
+    add_water(alpha, focus);
+
+    let p = &g.player;
+    let show_player = g.screen != Screen::Title && p.pos.y.is_finite();
+    if show_player {
+        build_player(opaque, p, g.time);
+        let fl = world::floor_at(p.pos.x, p.pos.z);
+        add_shadow(alpha, p.pos.x, p.pos.z, fl + 0.06, 0.55, 0.48, 0.32);
+    }
+
+    // Elder Maren and the Dawnrest waystone.
+    let epos = V3::new(g.elder.x, world::floor_at(g.elder.x, g.elder.y), g.elder.y);
+    if epos.dist_xz(g.cam_pos) < 230.0 {
+        let yaw = if show_player {
+            (p.pos.x - epos.x).atan2(p.pos.z - epos.z)
+        } else {
+            0.35
+        };
+        let marker = g.quest == 0 || g.quest == 2;
+        build_npc(opaque, epos, yaw, g.time, marker);
+        add_shadow(alpha, epos.x, epos.z, epos.y + 0.055, 0.52, 0.5, 0.32);
+    }
+
+    // Enemies.
+    for e in &g.enemies {
+        if !e.alive || e.pos.dist_xz(g.cam_pos) > 175.0 {
+            continue;
+        }
+        let flash = clamp(e.hurt_t / 0.24, 0.0, 1.0);
+        match e.kind {
+            EKind::Raider => build_goblin(opaque, e.pos, e.yaw, false, flash, e.anim, e.windup),
+            EKind::Brute => build_goblin(opaque, e.pos, e.yaw, true, flash, e.anim, e.windup),
+            EKind::Wisp => build_wisp(opaque, e.pos, e.anim, flash, e.chasing),
+        }
+        let fl = world::floor_at(e.pos.x, e.pos.z);
+        let (sx, sz) = match e.kind {
+            EKind::Brute => (0.95, 0.85),
+            _ => (0.55, 0.5),
+        };
+        add_shadow(alpha, e.pos.x, e.pos.z, fl + 0.07, sx, sz, 0.30);
+        if e.windup > 0.0 {
+            // warning spark above a foe that is about to strike
+            let c = if e.kind == EKind::Wisp { [0.72, 0.48, 1.0, 0.85] } else { [1.0, 0.40, 0.30, 0.85] };
+            add_billboard(alpha, e.pos + V3::new(0.0, e.height + 0.35, 0.0), cam_r, cam_u, 0.9 + 0.2 * (g.time * 18.0).sin(), c);
+        }
+    }
+
+    // Loot pickups.
+    for l in &g.loot {
+        if l.pos.dist_xz(g.cam_pos) > 110.0 {
+            continue;
+        }
+        let bob = (l.t * 3.0 + l.spin).sin() * 0.10;
+        let c = l.pos + V3::new(0.0, 0.25 + bob, 0.0);
+        let (col, glow) = match l.kind {
+            0 => ([1.0, 0.80, 0.28, 1.0], [1.0, 0.76, 0.26, 0.36]),
+            1 => ([1.0, 0.34, 0.42, 1.0], [1.0, 0.28, 0.36, 0.34]),
+            _ => ([0.42, 1.0, 0.72, 1.0], [0.36, 1.0, 0.68, 0.30]),
+        };
+        // little spinning crystal
+        let ry = 0.30 + 0.05 * (l.spin * 2.0).sin();
+        add_octahedron(opaque, c, 0.15, ry, 0.15, col);
+        add_billboard(alpha, c, cam_r, cam_u, 0.62, glow);
+    }
+
+    // Hostile projectiles.
+    for pr in &g.projectiles {
+        let c = pr.pos;
+        add_octahedron(alpha, c, 0.24, 0.24, 0.24, [pr.color[0] * 0.7 + 0.3, pr.color[1] * 0.7 + 0.2, pr.color[2] * 0.7 + 0.2, 0.95]);
+        add_billboard(alpha, c, cam_r, cam_u, 0.75, [pr.color[0], pr.color[1], pr.color[2], 0.45]);
+        add_billboard(alpha, c, cam_r, cam_u, 0.36, [1.0, 0.94, 1.0, 0.55]);
+    }
+
+    // Expanding ground rings.
+    for r in &g.rings {
+        let a = clamp(r.life / r.max_life, 0.0, 1.0);
+        let col = [r.color[0], r.color[1], r.color[2], r.color[3] * a];
+        add_ground_ring(alpha, r.pos, r.radius, 0.16 + 0.26 * a, col, 44);
+    }
+
+    // Particles (camera-facing quads).
+    for pt in &g.particles {
+        let a = clamp(pt.life / pt.max_life, 0.0, 1.0);
+        let size = pt.size * (0.55 + 0.65 * a);
+        let col = [pt.color[0], pt.color[1], pt.color[2], pt.color[3] * a];
+        add_billboard(alpha, pt.pos, cam_r, cam_u, size, col);
+    }
+
+    // Waystone halos make distant landmarks readable at night.
+    for (i, s) in world::sites_near(focus.x, focus.z, 210.0).iter().enumerate() {
+        let d = (s.pad_x - focus.x).hypot(s.pad_z - focus.z);
+        if d > 205.0 {
+            continue;
+        }
+        let y = world::height_at(s.pad_x, s.pad_z);
+        let pulse = 0.5 + 0.5 * (g.time * 2.0 + i as f32 * 1.7).sin();
+        let top = V3::new(s.pad_x, y + if matches!(s.kind, world::Kind::Tree | world::Kind::Legendary | world::Kind::Capital) { 10.5 } else { 6.4 }, s.pad_z);
+        let size = if matches!(s.kind, world::Kind::Tree | world::Kind::Legendary | world::Kind::Capital) { 3.4 } else { 2.1 };
+        add_billboard(alpha, top, cam_r, cam_u, size * (0.9 + 0.15 * pulse), [0.45, 0.92, 1.0, 0.20 + 0.08 * pulse]);
+        add_billboard(alpha, top, cam_r, cam_u, size * 0.34, [0.86, 1.0, 1.0, 0.50 + 0.20 * pulse]);
+    }
+}
+

@@ -1,0 +1,14 @@
+//! AETHERIA - native Rust conversion of the open-world action game.
+
+pub mod font;
+pub mod game;
+pub mod hud;
+pub mod math;
+pub mod mesh;
+pub mod ui;
+pub mod world;
+
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(target_os = "android")]
+pub mod render;

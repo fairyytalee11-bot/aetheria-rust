@@ -1,0 +1,298 @@
+//! Heads-up gameplay tests that drive Game through the same touch path as Android.
+
+use aetheria::game::{hp_max, mp_max, Game, Interact, Screen, EKind, QUEST_GOAL};
+use aetheria::math::V3;
+use aetheria::ui::{self, Btn};
+use aetheria::world;
+
+const W: f32 = 900.0;
+const H: f32 = 420.0;
+
+fn game() -> Game {
+    let mut g = Game::new(None);
+    g.resize(W, H);
+    g.update(1.0 / 60.0);
+    g
+}
+
+fn new_world(seed: u32) -> Game {
+    let mut g = game();
+    g.set_title_seed(seed);
+    g.start_new_world();
+    g.update(1.0 / 60.0);
+    g
+}
+
+fn btn_pos(g: &Game, btn: Btn) -> (f32, f32) {
+    let hits = match g.screen {
+        Screen::Title => ui::title_buttons(g.w, g.h, g.has_save),
+        Screen::Paused => ui::pause_buttons(g.w, g.h),
+        Screen::Playing => {
+            let mut v = ui::game_buttons(g.w, g.h);
+            v.push(ui::potion_hit(g.w, g.h));
+            v.push(ui::interact_hit(g.w, g.h));
+            if g.dialogue_open {
+                let d = ui::dialogue_rects(g.w, g.h);
+                v.extend([d.a, d.b, d.close]);
+            }
+            v
+        }
+    };
+    let hit = hits
+        .into_iter()
+        .find(|h| h.btn == btn)
+        .unwrap_or_else(|| panic!("button {:?} not on screen {:?}", btn, g.screen));
+    (hit.cx(), hit.cy())
+}
+
+fn tap(g: &mut Game, btn: Btn) {
+    let (x, y) = btn_pos(g, btn);
+    g.pointer_down(42, x, y);
+    g.update(1.0 / 60.0);
+    g.pointer_up(42);
+    g.update(1.0 / 60.0);
+}
+
+fn step(g: &mut Game, seconds: f32) {
+    let n = (seconds * 60.0).round() as usize;
+    for _ in 0..n {
+        g.update(1.0 / 60.0);
+    }
+}
+
+fn place_at_elder(g: &mut Game) {
+    let x = g.elder.x + 1.2;
+    let z = g.elder.y;
+    let y = world::floor_at(x, z) + 0.05;
+    g.player.pos = V3::new(x, y, z);
+    g.update(1.0 / 60.0);
+    assert!(matches!(g.interact, Some(Interact::Elder)), "elder prompt not found");
+}
+
+#[test]
+fn world_chunk_is_valid() {
+    world::set_world(3, 2200.0);
+    for (cx, cz) in [(0, 0), (-1, 1), (2, -2)] {
+        let m = world::build_chunk(cx, cz);
+        assert!(m.verts.len() >= 60, "chunk {cx},{cz} has too few vertices ({})", m.verts.len());
+        assert!(!m.idx.is_empty());
+        assert!(m.verts.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+        assert!(m.verts.iter().all(|v| v.color.iter().all(|c| c.is_finite())));
+        assert!(m.idx.iter().all(|&i| (i as usize) < m.verts.len()));
+    }
+}
+
+#[test]
+fn title_starts_world_and_controls_move_jump_fly() {
+    let mut g = game();
+    assert_eq!(g.screen, Screen::Title);
+    let site = world::site_by_name("Dawnrest").expect("Dawnrest exists");
+    assert!((site.x - 30.0).abs() < 0.01 && (site.z - 10.0).abs() < 0.01, "wrong Dawnrest chosen: {site:?}");
+
+    tap(&mut g, Btn::Create);
+    assert_eq!(g.screen, Screen::Playing);
+    let spawn = g.player.pos;
+    assert!((spawn.x - g.spawn.x).abs() < 0.5 && (spawn.z - g.spawn.z).abs() < 0.5);
+
+    // Joystick: drag up from the joystick centre and walk for two seconds.
+    let s = ui::ui_scale(W, H);
+    let (jx, jy) = ui::joy_center(W, H, s);
+    g.pointer_down(7, jx, jy);
+    g.pointer_move(7, jx, jy - 45.0);
+    step(&mut g, 2.0);
+    g.pointer_up(7);
+    step(&mut g, 0.2);
+    let moved = ((g.player.pos.x - spawn.x).powi(2) + (g.player.pos.z - spawn.z).powi(2)).sqrt();
+    assert!(moved > 3.0, "joystick did not move the player (moved {moved:.2} m)");
+
+    // Jump.
+    let floor0 = world::floor_at(g.player.pos.x, g.player.pos.z);
+    tap(&mut g, Btn::Jump);
+    let mut peak = g.player.pos.y;
+    for _ in 0..30 {
+        g.update(1.0 / 60.0);
+        peak = peak.max(g.player.pos.y);
+    }
+    assert!(peak > floor0 + 0.3, "jump did not lift the player (peak {peak:.2}, floor {floor0:.2})");
+    step(&mut g, 1.0);
+    assert!(g.player.on_ground, "player did not land after jumping");
+
+    // Fly on, rise, then fly off and land.
+    let ground_before = world::floor_at(g.player.pos.x, g.player.pos.z);
+    tap(&mut g, Btn::Fly);
+    assert!(g.player.fly);
+    // Look up, then push the joystick forward to climb.
+    g.cam_pitch = -0.8;
+    let (jx, jy) = ui::joy_center(W, H, s);
+    g.pointer_down(8, jx, jy);
+    g.pointer_move(8, jx, jy - 45.0);
+    step(&mut g, 0.8);
+    g.pointer_up(8);
+    assert!(g.player.pos.y > ground_before + 1.5, "flight did not gain height ({:.2} vs {:.2})", g.player.pos.y, ground_before);
+    tap(&mut g, Btn::Fly);
+    assert!(!g.player.fly);
+    step(&mut g, 4.0);
+    assert!(g.player.on_ground, "player did not land after flight");
+}
+
+#[test]
+fn quest_dialogue_reward_rest_save_load_and_pause() {
+    let path = std::env::temp_dir().join(format!("aetheria_test_{}.save", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut g = Game::new(Some(path.clone()));
+    g.resize(W, H);
+    g.update(1.0 / 60.0);
+    g.set_title_seed(7);
+    g.start_new_world();
+    g.update(1.0 / 60.0);
+    assert_eq!(g.player.gold, 0);
+
+    // Talk: accept the quest, close the card.
+    place_at_elder(&mut g);
+    tap(&mut g, Btn::Interact);
+    assert!(g.dialogue_open);
+    assert_eq!(g.dialogue_button_labels().0, "ACCEPT QUEST");
+    tap(&mut g, Btn::DialogueA);
+    assert_eq!(g.quest, 1);
+    assert_eq!(g.quest_kills, 0);
+    tap(&mut g, Btn::DialogueB);
+    assert!(!g.dialogue_open);
+
+    // Finish the quest, return, claim the reward.
+    g.quest_kills = QUEST_GOAL;
+    g.quest = 2;
+    g.update(1.0 / 60.0);
+    place_at_elder(&mut g);
+    tap(&mut g, Btn::Interact);
+    assert_eq!(g.dialogue_button_labels().0, "CLAIM REWARD");
+    let (gold0, pots0) = (g.player.gold, g.player.pots);
+    tap(&mut g, Btn::DialogueA);
+    assert_eq!(g.quest, 3);
+    assert_eq!(g.player.gold, gold0 + 120);
+    assert_eq!(g.player.pots, pots0 + 2);
+    tap(&mut g, Btn::DialogueB);
+    assert!(!g.dialogue_open);
+
+    // Waystone rest restores health and mana, and writes the save.
+    g.player.hp = 5.0;
+    g.player.mp = 1.0;
+    g.player.pos = V3::new(g.dawn_site.pad_x, world::floor_at(g.dawn_site.pad_x, g.dawn_site.pad_z) + 0.05, g.dawn_site.pad_z);
+    g.update(1.0 / 60.0);
+    assert!(matches!(g.interact, Some(Interact::Rest(_))), "waystone prompt missing");
+    tap(&mut g, Btn::Interact);
+    assert_eq!(g.player.hp, hp_max(g.player.lvl));
+    assert_eq!(g.player.mp, mp_max(g.player.lvl));
+    assert!(path.exists(), "rest did not save");
+    let saved_gold = g.player.gold;
+
+    // Pause and resume through the Android back button and the Resume button.
+    assert!(!g.on_back(), "back should be consumed by the pause screen");
+    assert_eq!(g.screen, Screen::Paused);
+    tap(&mut g, Btn::Resume);
+    assert_eq!(g.screen, Screen::Playing);
+    g.player.gold += 7;
+    g.save_now(false);
+    let expect_gold = g.player.gold;
+
+    // A fresh process (new Game) sees Continue and restores the run.
+    let mut g2 = Game::new(Some(path.clone()));
+    g2.resize(W, H);
+    g2.update(1.0 / 60.0);
+    assert!(g2.has_save);
+    assert!(ui::title_buttons(W, H, g2.has_save).iter().any(|h| h.btn == Btn::Continue));
+    tap(&mut g2, Btn::Continue);
+    assert_eq!(g2.screen, Screen::Playing);
+    assert_eq!(g2.seed_input, 7);
+    assert_eq!(g2.player.gold, expect_gold.max(saved_gold));
+    assert_eq!(g2.quest, 3);
+    assert!(g2.save_string().contains("v=1"));
+
+    // OS backgrounding during play auto-pauses; back from title asks to quit.
+    g2.on_os_pause();
+    assert_eq!(g2.screen, Screen::Paused);
+    g2.on_back();
+    assert_eq!(g2.screen, Screen::Playing);
+    g2.on_back();
+    tap(&mut g2, Btn::Quit);
+    assert_eq!(g2.screen, Screen::Title);
+    // Back on the title returns true, which tells the Android glue to finish the activity.
+    assert!(g2.on_back());
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn combat_element_skill_and_potion() {
+    let mut g = new_world(3);
+    g.player.lvl = 10;
+    g.player.hp = hp_max(10);
+    g.player.mp = mp_max(10);
+    g.player.pots = 2;
+
+    // Let the open world spawn enemies around Dawnrest, then bring one close.
+    step(&mut g, 6.0);
+    assert!(!g.enemies.is_empty(), "no enemies spawned in six seconds");
+    let idx = g
+        .enemies
+        .iter()
+        .position(|e| e.alive && e.kind != EKind::Wisp)
+        .or_else(|| g.enemies.iter().position(|e| e.alive))
+        .expect("an alive enemy");
+    let (ex, ez) = (g.enemies[idx].pos.x, g.enemies[idx].pos.z);
+    let floor = world::floor_at(ex, ez);
+    {
+        let e = &mut g.enemies[idx];
+        e.pos = V3::new(ex, floor + 0.9, ez);
+        e.hp = 8.0;
+        e.max_hp = 8.0;
+        e.dmg = 0.0;
+        e.speed = 0.0;
+        e.attack_range = 0.0;
+        e.atk_cd = 99.0;
+    }
+    g.quest = 1;
+    g.quest_kills = 0;
+    g.player.pos = V3::new(ex - 2.0, world::floor_at(ex - 2.0, ez) + 0.05, ez);
+    g.player.yaw = -std::f32::consts::FRAC_PI_2;
+    g.cam_yaw = g.player.yaw;
+    step(&mut g, 0.1);
+
+    let (ax, ay) = btn_pos(&g, Btn::Attack);
+    g.pointer_down(1, ax, ay);
+    step(&mut g, 2.2);
+    g.pointer_up(1);
+    assert_eq!(g.player.kills, 1, "attack did not kill the enemy");
+    assert!(!g.enemies[idx].alive);
+    assert_eq!(g.quest_kills, 1, "quest kill was not counted");
+    assert!(g.player.xp > 0, "kill gave no experience");
+
+    // Element cycle.
+    let el0 = g.player.el;
+    tap(&mut g, Btn::Element);
+    assert_ne!(g.player.el, el0);
+    // Skill spends mana and starts a cooldown.
+    g.player.mp = mp_max(10);
+    tap(&mut g, Btn::Skill);
+    assert!(g.player.mp < mp_max(10), "skill did not spend mana");
+    assert!(g.player.skill_cd > 0.0);
+
+    // Potion heals and uses one charge.
+    g.player.hp = 10.0;
+    let pots0 = g.player.pots;
+    tap(&mut g, Btn::Potion);
+    assert!(g.player.hp > 10.0, "potion did not heal");
+    assert_eq!(g.player.pots, pots0 - 1);
+}
+
+#[test]
+fn death_returns_to_waypoint() {
+    let mut g = new_world(3);
+    g.player.lvl = 3;
+    g.player.hp = 1.0;
+    g.player.dead_t = 0.05;
+    let spawn = g.spawn;
+    step(&mut g, 0.5);
+    assert!(g.player.dead_t <= 0.0);
+    assert_eq!(g.player.hp, hp_max(3));
+    let d = ((g.player.pos.x - spawn.x).powi(2) + (g.player.pos.z - spawn.z).powi(2)).sqrt();
+    assert!(d < 3.0, "respawn not at waypoint (distance {d:.2})");
+}

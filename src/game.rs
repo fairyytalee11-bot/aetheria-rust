@@ -1,0 +1,2312 @@
+//! Core game state, simulation, combat, saving and touch input.
+
+use crate::math::{clamp, damp, damp_ang, lerp, smoothstep, Mat4, V2, V3};
+use crate::ui::{self, Btn, UiBatch};
+use crate::world::{self, BoxCollider, Site, SkyPalette};
+
+pub const MAXLV: i32 = 40;
+pub const RANKS: [&str; 6] = ["E", "D", "C", "B", "A", "S"];
+pub const QUEST_GOAL: u32 = 5;
+
+pub fn rank_idx(lvl: i32) -> usize {
+    (((lvl - 1) / 5).clamp(0, 5)) as usize
+}
+pub fn xp_need(lvl: i32) -> i32 {
+    (60 + lvl * 42 + lvl * lvl * 6) as i32
+}
+pub fn hp_max(lvl: i32) -> f32 {
+    (100 + (lvl - 1) * 14) as f32
+}
+pub fn mp_max(lvl: i32) -> f32 {
+    (60 + (lvl - 1) * 6) as f32
+}
+pub fn dmg_mul(lvl: i32) -> f32 {
+    1.0 + 0.10 * (lvl - 1) as f32 + 0.03 * rank_idx(lvl) as f32
+}
+
+#[derive(Clone, Copy)]
+pub struct Elem {
+    pub name: &'static str,
+    pub color: [f32; 3],
+    pub skill: &'static str,
+    pub mp: f32,
+    pub cd: f32,
+    pub dmg: f32,
+    pub radius: f32,
+    pub knock: f32,
+}
+
+pub const ELEMENTS: [Elem; 5] = [
+    Elem { name: "FIRE", color: [1.0, 0.36, 0.14], skill: "FLAME NOVA", mp: 20.0, cd: 4.0, dmg: 36.0, radius: 6.5, knock: 9.0 },
+    Elem { name: "EARTH", color: [0.80, 0.62, 0.38], skill: "STONE SPIKES", mp: 22.0, cd: 4.8, dmg: 42.0, radius: 5.4, knock: 11.0 },
+    Elem { name: "FROST", color: [0.45, 0.82, 1.0], skill: "FROST NOVA", mp: 20.0, cd: 4.5, dmg: 25.0, radius: 7.5, knock: 4.0 },
+    Elem { name: "STORM", color: [0.70, 0.58, 1.0], skill: "THUNDER STRIKE", mp: 24.0, cd: 5.0, dmg: 50.0, radius: 4.8, knock: 7.0 },
+    Elem { name: "STRENGTH", color: [1.0, 0.72, 0.28], skill: "POWER SLAM", mp: 18.0, cd: 4.2, dmg: 40.0, radius: 5.8, knock: 16.0 },
+];
+
+pub const ATTACK_NAMES: [&str; 4] = ["JAB", "HOOK", "FINISHER", "SPIN KICK"];
+// duration, hit time, damage, range, arc (radians), knockback
+pub const ATTACKS: [(f32, f32, f32, f32, f32, f32); 4] = [
+    (0.34, 0.12, 11.0, 2.8, 0.95, 4.0),
+    (0.36, 0.13, 14.0, 3.0, 1.05, 5.0),
+    (0.52, 0.20, 23.0, 3.4, 1.25, 12.0),
+    (0.55, 0.20, 19.0, 3.5, 1.55, 10.0),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Screen {
+    Title,
+    Playing,
+    Paused,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EKind {
+    Raider,
+    Brute,
+    Wisp,
+}
+
+impl EKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            EKind::Raider => "GLOOMTUSK RAIDER",
+            EKind::Brute => "GLOOMTUSK BRUTE",
+            EKind::Wisp => "GLOOM WISP",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Attack {
+    pub kind: u8,
+    pub t: f32,
+    pub dur: f32,
+    pub hit_t: f32,
+    pub hit_done: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Player {
+    pub pos: V3,
+    pub vel: V3,
+    pub yaw: f32,
+    pub on_ground: bool,
+    pub fly: bool,
+    pub sprint: bool,
+    pub hp: f32,
+    pub mp: f32,
+    pub lvl: i32,
+    pub xp: i32,
+    pub gold: i32,
+    pub pots: i32,
+    pub kills: i32,
+    pub deaths: i32,
+    pub el: usize,
+    pub attack: Option<Attack>,
+    pub combo: u8,
+    pub combo_start: f32,
+    pub combo_reset_at: f32,
+    pub dodge_t: f32,
+    pub dodge_cd: f32,
+    pub dodge_dir: V2,
+    pub invuln: f32,
+    pub hurt_t: f32,
+    pub skill_cd: f32,
+    pub skill_cd_max: f32,
+    pub potion_cd: f32,
+    pub anim_t: f32,
+    pub last_hurt_t: f32,
+    pub dead_t: f32,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self {
+            pos: V3::ZERO,
+            vel: V3::ZERO,
+            yaw: 0.0,
+            on_ground: true,
+            fly: false,
+            sprint: false,
+            hp: 100.0,
+            mp: 60.0,
+            lvl: 1,
+            xp: 0,
+            gold: 0,
+            pots: 0,
+            kills: 0,
+            deaths: 0,
+            el: 0,
+            attack: None,
+            combo: 0,
+            combo_start: 0.0,
+            combo_reset_at: -10.0,
+            dodge_t: 0.0,
+            dodge_cd: 0.0,
+            dodge_dir: V2::default(),
+            invuln: 0.0,
+            hurt_t: 0.0,
+            skill_cd: 0.0,
+            skill_cd_max: 4.0,
+            potion_cd: 0.0,
+            anim_t: 0.0,
+            last_hurt_t: -100.0,
+            dead_t: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Enemy {
+    pub key: (i32, i32),
+    pub kind: EKind,
+    pub pos: V3,
+    pub home: V2,
+    pub yaw: f32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub lvl: i32,
+    pub radius: f32,
+    pub height: f32,
+    pub speed: f32,
+    pub dmg: f32,
+    pub xp: i32,
+    pub alive: bool,
+    pub respawn: f32,
+    pub atk_cd: f32,
+    pub windup: f32,
+    pub attack_range: f32,
+    pub hurt_t: f32,
+    pub stun_t: f32,
+    pub slow_t: f32,
+    pub anim: f32,
+    pub seed: i32,
+    pub chasing: bool,
+    pub knock: V2,
+    pub wander_t: f32,
+    pub wander_ang: f32,
+    pub wander_move: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Projectile {
+    pub pos: V3,
+    pub vel: V3,
+    pub life: f32,
+    pub dmg: f32,
+    pub hostile: bool,
+    pub color: [f32; 4],
+}
+
+#[derive(Clone, Debug)]
+pub struct Particle {
+    pub pos: V3,
+    pub vel: V3,
+    pub life: f32,
+    pub max_life: f32,
+    pub size: f32,
+    pub color: [f32; 4],
+    pub gravity: f32,
+    pub drag: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct RingFx {
+    pub pos: V3,
+    pub radius: f32,
+    pub max_radius: f32,
+    pub life: f32,
+    pub max_life: f32,
+    pub color: [f32; 4],
+}
+
+#[derive(Clone, Debug)]
+pub struct Loot {
+    pub pos: V3,
+    pub vel: V3,
+    pub kind: u8,
+    pub t: f32,
+    pub life: f32,
+    pub spin: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Floater {
+    pub pos: V3,
+    pub text: String,
+    pub color: [f32; 4],
+    pub life: f32,
+    pub max_life: f32,
+    pub big: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Interact {
+    Elder,
+    Rest(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TouchRole {
+    Joy,
+    Look,
+    Button(Btn),
+    Held,
+}
+
+#[derive(Clone, Debug)]
+struct Touch {
+    id: i64,
+    role: TouchRole,
+    lx: f32,
+    ly: f32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SaveData {
+    pub seed: u32,
+    pub lvl: i32,
+    pub xp: i32,
+    pub gold: i32,
+    pub pots: i32,
+    pub kills: i32,
+    pub deaths: i32,
+    pub hp: f32,
+    pub mp: f32,
+    pub el: usize,
+    pub x: f32,
+    pub z: f32,
+    pub yaw: f32,
+    pub cam_yaw: f32,
+    pub cam_pitch: f32,
+    pub tod: f32,
+    pub quest: u8,
+    pub qkills: u32,
+}
+
+#[derive(Clone)]
+struct Rng64(u64);
+impl Rng64 {
+    fn new(seed: u64) -> Self {
+        Rng64(seed | 1)
+    }
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545F4914F6CDD1D)
+    }
+    fn f(&mut self) -> f32 {
+        (self.next_u64() >> 40) as f32 / 16777216.0
+    }
+    fn range(&mut self, a: f32, b: f32) -> f32 {
+        a + (b - a) * self.f()
+    }
+}
+
+pub struct Game {
+    pub screen: Screen,
+    pub w: f32,
+    pub h: f32,
+    pub time: f32,
+    pub title_angle: f32,
+    pub seed_input: u32,
+    pub world_generation: u64,
+    pub has_save: bool,
+    save_path: Option<std::path::PathBuf>,
+    pending_save: Option<SaveData>,
+    pub player: Player,
+    pub enemies: Vec<Enemy>,
+    pub projectiles: Vec<Projectile>,
+    pub loot: Vec<Loot>,
+    pub particles: Vec<Particle>,
+    pub rings: Vec<RingFx>,
+    pub floaters: Vec<Floater>,
+    touches: Vec<Touch>,
+    pub joy: V2,
+    pub attack_hold: bool,
+    pub cam_yaw: f32,
+    pub cam_pitch: f32,
+    pub cam_pos: V3,
+    pub cam_target: V3,
+    pub view: Mat4,
+    pub proj: Mat4,
+    pub view_proj: Mat4,
+    pub shake: f32,
+    pub time_of_day: f32,
+    pub sky: SkyPalette,
+    pub banner_title: String,
+    pub banner_sub: String,
+    pub banner_t: f32,
+    pub banner_dur: f32,
+    pub toasts: Vec<(String, f32)>,
+    pub flash_col: [f32; 4],
+    pub flash_t: f32,
+    pub flash_dur: f32,
+    pub dialogue_open: bool,
+    pub interact: Option<Interact>,
+    pub region_name: Option<String>,
+    last_region: Option<String>,
+    pub quest: u8,
+    pub quest_kills: u32,
+    pub dawn_site: Site,
+    pub elder: V2,
+    pub spawn: V3,
+    pub spawn_yaw: f32,
+    auto_save_t: f32,
+    mini_timer: f32,
+    pub mini_cols: Vec<[f32; 4]>,
+    pub mini_span: f32,
+    rng: Rng64,
+    pub os_paused: bool,
+    pub quit_requested: bool,
+}
+
+impl Game {
+    pub fn new(save_path: Option<std::path::PathBuf>) -> Self {
+        let epoch = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x123456789);
+        let mut g = Self {
+            screen: Screen::Title,
+            w: 800.0,
+            h: 400.0,
+            time: 0.0,
+            title_angle: 0.6,
+            seed_input: 0,
+            world_generation: 0,
+            has_save: false,
+            save_path,
+            pending_save: None,
+            player: Player::default(),
+            enemies: Vec::new(),
+            projectiles: Vec::new(),
+            loot: Vec::new(),
+            particles: Vec::new(),
+            rings: Vec::new(),
+            floaters: Vec::new(),
+            touches: Vec::new(),
+            joy: V2::default(),
+            attack_hold: false,
+            cam_yaw: 0.0,
+            cam_pitch: 0.27,
+            cam_pos: V3::new(30.0, 50.0, 40.0),
+            cam_target: V3::new(30.0, 20.0, 10.0),
+            view: Mat4::identity(),
+            proj: Mat4::identity(),
+            view_proj: Mat4::identity(),
+            shake: 0.0,
+            time_of_day: 0.47,
+            sky: world::sky_palette(0.47),
+            banner_title: String::new(),
+            banner_sub: String::new(),
+            banner_t: 0.0,
+            banner_dur: 2.8,
+            toasts: Vec::new(),
+            flash_col: [1.0, 1.0, 1.0, 0.0],
+            flash_t: 0.0,
+            flash_dur: 0.0,
+            dialogue_open: false,
+            interact: None,
+            region_name: None,
+            last_region: None,
+            quest: 0,
+            quest_kills: 0,
+            dawn_site: world::site_by_name("Dawnrest").expect("Dawnrest exists"),
+            elder: V2::new(36.0, 12.0),
+            spawn: V3::new(29.0, 15.0, 26.0),
+            spawn_yaw: 0.0,
+            auto_save_t: 0.0,
+            mini_timer: 0.0,
+            mini_cols: vec![[0.0, 0.0, 0.0, 1.0]; 121],
+            mini_span: 96.0,
+            rng: Rng64::new(epoch),
+            os_paused: false,
+            quit_requested: false,
+        };
+        // Prepare the title backdrop with the classic world.
+        g.install_world(0);
+        g.load_pending();
+        g
+    }
+
+    fn load_pending(&mut self) {
+        if let Some(path) = &self.save_path {
+            if let Some(data) = load_from_file(path) {
+                self.pending_save = Some(data);
+                self.has_save = true;
+            }
+        }
+    }
+
+    /// Set the active world from a UI seed (0 = classic) and refresh Dawnrest.
+    fn install_world(&mut self, seed_input: u32) {
+        self.seed_input = seed_input;
+        world::set_world(world::seed_number(seed_input), f32::INFINITY);
+        self.world_generation = self.world_generation.wrapping_add(1);
+        let site = world::site_by_name("Dawnrest").unwrap_or_else(|| self.dawn_site.clone());
+        let (ex, ez) = world::rot_local(&site, 6.0, 2.5);
+        self.elder = V2::new(ex, ez);
+        let sx = site.pad_x + 4.2;
+        let sz = site.pad_z + 2.0;
+        self.spawn = V3::new(sx, world::floor_at(sx, sz) + 0.05, sz);
+        self.spawn_yaw = (site.x - sx).atan2(site.z - sz);
+        self.dawn_site = site;
+        self.enemies.clear();
+        self.projectiles.clear();
+        self.loot.clear();
+        self.particles.clear();
+        self.rings.clear();
+        self.floaters.clear();
+        self.touches.clear();
+        self.interact = None;
+        self.dialogue_open = false;
+        self.region_name = None;
+        self.last_region = None;
+        self.joy = V2::default();
+        self.attack_hold = false;
+        self.mini_timer = 0.0;
+    }
+
+    pub fn resize(&mut self, w: f32, h: f32) {
+        if w > 1.0 && h > 1.0 {
+            self.w = w;
+            self.h = h;
+        }
+    }
+
+    pub fn set_title_seed(&mut self, seed: u32) {
+        self.install_world(seed);
+        self.player = Player::default();
+    }
+
+    pub fn start_new_world(&mut self) {
+        let seed = self.seed_input;
+        self.install_world(seed);
+        self.player = Player::default();
+        self.player.pos = self.spawn;
+        self.player.yaw = self.spawn_yaw;
+        self.player.hp = hp_max(1);
+        self.player.mp = mp_max(1);
+        self.quest = 0;
+        self.quest_kills = 0;
+        self.cam_yaw = self.spawn_yaw;
+        self.cam_pitch = 0.27;
+        self.time_of_day = 0.42;
+        self.screen = Screen::Playing;
+        self.banner("DAWNREST", "VILLAGE OF THE FIRST WAYPOINT");
+        self.toast("FIND ELDER MAREN NEAR THE WAYSTONE");
+        self.auto_save_t = 0.0;
+        self.save_now(false);
+    }
+
+    pub fn continue_game(&mut self) {
+        let Some(s) = self.pending_save.clone() else { return };
+        self.install_world(s.seed);
+        self.player = Player::default();
+        self.player.lvl = s.lvl.clamp(1, MAXLV);
+        self.player.xp = s.xp.max(0);
+        self.player.gold = s.gold.max(0);
+        self.player.pots = s.pots.max(0);
+        self.player.kills = s.kills.max(0);
+        self.player.deaths = s.deaths.max(0);
+        self.player.el = s.el.min(ELEMENTS.len() - 1);
+        self.player.hp = if s.hp.is_finite() { s.hp.clamp(1.0, hp_max(self.player.lvl)) } else { hp_max(self.player.lvl) };
+        self.player.mp = if s.mp.is_finite() { s.mp.clamp(0.0, mp_max(self.player.lvl)) } else { mp_max(self.player.lvl) };
+        let x = if s.x.is_finite() { s.x } else { self.spawn.x };
+        let z = if s.z.is_finite() { s.z } else { self.spawn.z };
+        self.player.pos = V3::new(x, world::floor_at(x, z) + 0.05, z);
+        self.player.yaw = if s.yaw.is_finite() { s.yaw } else { self.spawn_yaw };
+        self.cam_yaw = if s.cam_yaw.is_finite() { s.cam_yaw } else { self.player.yaw };
+        self.cam_pitch = if s.cam_pitch.is_finite() { s.cam_pitch.clamp(-0.45, 1.2) } else { 0.27 };
+        self.time_of_day = if s.tod.is_finite() { s.tod.rem_euclid(1.0) } else { 0.42 };
+        self.quest = s.quest.min(3);
+        self.quest_kills = s.qkills;
+        self.screen = Screen::Playing;
+        self.auto_save_t = 0.0;
+        self.toast("WELCOME BACK, WANDERER");
+    }
+
+    // -----------------------------------------------------------------------
+    // Saving
+    // -----------------------------------------------------------------------
+
+    pub fn save_string(&self) -> String {
+        let p = &self.player;
+        format!(
+            "v=1\nseed={}\nlvl={}\nxp={}\ngold={}\npots={}\nkills={}\ndeaths={}\nhp={:.2}\nmp={:.2}\nel={}\nx={:.2}\nz={:.2}\nyaw={:.3}\ncam_yaw={:.3}\ncam_pitch={:.3}\ntod={:.4}\nquest={}\nqkills={}\n",
+            self.seed_input, p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.el,
+            p.pos.x, p.pos.z, p.yaw, self.cam_yaw, self.cam_pitch, self.time_of_day, self.quest, self.quest_kills
+        )
+    }
+
+    pub fn save_now(&mut self, announce: bool) {
+        if self.screen == Screen::Title {
+            return;
+        }
+        let s = self.save_string();
+        let mut ok = false;
+        if let Some(path) = &self.save_path {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            ok = std::fs::write(path, s.as_bytes()).is_ok();
+            if ok {
+                self.has_save = true;
+                self.pending_save = parse_save(&s);
+            }
+        }
+        if announce {
+            if ok || self.save_path.is_none() {
+                self.toast("GAME SAVED");
+            } else {
+                self.toast("SAVE FAILED");
+            }
+        }
+    }
+
+    pub fn delete_save(&mut self) {
+        if let Some(path) = &self.save_path {
+            let _ = std::fs::remove_file(path);
+        }
+        self.has_save = false;
+        self.pending_save = None;
+    }
+
+    // -----------------------------------------------------------------------
+    // Feedback
+    // -----------------------------------------------------------------------
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toasts.push((msg.into(), 3.2));
+        while self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn banner(&mut self, title: impl Into<String>, sub: impl Into<String>) {
+        self.banner_title = title.into();
+        self.banner_sub = sub.into();
+        self.banner_t = 2.8;
+        self.banner_dur = 2.8;
+    }
+
+    fn flash(&mut self, color: [f32; 3], alpha: f32, dur: f32) {
+        self.flash_col = [color[0], color[1], color[2], alpha];
+        self.flash_t = dur;
+        self.flash_dur = dur;
+    }
+
+    fn floater(&mut self, pos: V3, text: impl Into<String>, color: [f32; 4], big: bool) {
+        self.floaters.push(Floater { pos, text: text.into(), color, life: 1.05, max_life: 1.05, big });
+        if self.floaters.len() > 40 {
+            self.floaters.remove(0);
+        }
+    }
+
+    fn burst(&mut self, pos: V3, count: usize, color: [f32; 4], speed: f32, life: f32, size: f32, gravity: f32, up: f32) {
+        for _ in 0..count {
+            if self.particles.len() >= 420 {
+                break;
+            }
+            let a = self.rng.range(0.0, std::f32::consts::TAU);
+            let h = self.rng.range(0.1, 1.0) * speed;
+            let v = V3::new(a.cos() * h, self.rng.range(0.2, 1.0) * speed * 0.75 + up, a.sin() * h);
+            let l = life * self.rng.range(0.65, 1.25);
+            let c = [color[0], color[1], color[2], color[3] * self.rng.range(0.75, 1.0)];
+            self.particles.push(Particle {
+                pos: pos + V3::new(self.rng.range(-0.25, 0.25), self.rng.range(-0.1, 0.3), self.rng.range(-0.25, 0.25)),
+                vel: v,
+                life: l,
+                max_life: l,
+                size: size * self.rng.range(0.65, 1.3),
+                color: c,
+                gravity,
+                drag: 1.3,
+            });
+        }
+    }
+
+    fn ring(&mut self, pos: V3, radius: f32, max_radius: f32, life: f32, color: [f32; 4]) {
+        self.rings.push(RingFx { pos, radius, max_radius, life, max_life: life, color });
+        if self.rings.len() > 18 {
+            self.rings.remove(0);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Input
+    // -----------------------------------------------------------------------
+
+    fn role_button(&self, btn: Btn) -> bool {
+        self.touches.iter().any(|t| t.role == TouchRole::Button(btn))
+    }
+
+    pub fn is_button_held(&self, btn: Btn) -> bool {
+        self.role_button(btn)
+    }
+
+    pub fn pointer_down(&mut self, id: i64, x: f32, y: f32) {
+        if self.touches.iter().any(|t| t.id == id) {
+            return;
+        }
+        let (w, h) = (self.w, self.h);
+        match self.screen {
+            Screen::Title => {
+                let hits = ui::title_buttons(w, h, self.has_save);
+                for hit in hits {
+                    if hit.contains(x, y) {
+                        self.title_action(hit.btn);
+                        return;
+                    }
+                }
+            }
+            Screen::Paused => {
+                let hits = ui::pause_buttons(w, h);
+                for hit in hits {
+                    if hit.contains(x, y) {
+                        self.pause_action(hit.btn);
+                        return;
+                    }
+                }
+            }
+            Screen::Playing => {
+                if self.dialogue_open {
+                    let r = ui::dialogue_rects(w, h);
+                    if r.a.contains(x, y) {
+                        self.dialogue_action(0);
+                    } else if r.b.contains(x, y) {
+                        self.dialogue_action(1);
+                    } else if r.close.contains(x, y) {
+                        self.dialogue_open = false;
+                    }
+                    return;
+                }
+                if self.player.dead_t > 0.0 {
+                    return;
+                }
+                // Potion chip in the stats panel.
+                let pot = ui::potion_hit(w, h);
+                if pot.contains(x, y) {
+                    self.use_potion();
+                    return;
+                }
+                // On-screen buttons.
+                let buttons = ui::game_buttons(w, h);
+                for hit in buttons {
+                    if hit.contains(x, y) {
+                        match hit.btn {
+                            Btn::Pause => {
+                                self.open_pause();
+                                return;
+                            }
+                            Btn::Attack => {
+                                self.attack_hold = true;
+                                self.try_start_attack();
+                                self.touches.push(Touch { id, role: TouchRole::Button(Btn::Attack), lx: x, ly: y });
+                            }
+                            Btn::Jump => {
+                                self.do_jump();
+                                self.touches.push(Touch { id, role: TouchRole::Button(Btn::Jump), lx: x, ly: y });
+                            }
+                            Btn::Dodge => {
+                                self.do_dodge();
+                                self.touches.push(Touch { id, role: TouchRole::Button(Btn::Dodge), lx: x, ly: y });
+                            }
+                            Btn::Skill => {
+                                self.cast_skill();
+                                self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
+                            }
+                            Btn::Fly => {
+                                self.player.fly = !self.player.fly;
+                                if self.player.fly {
+                                    self.player.vel.y = 2.5;
+                                    self.player.on_ground = false;
+                                    self.toast("FLIGHT ON - LOOK UP OR DOWN TO CLIMB OR DIVE");
+                                } else {
+                                    self.toast("FLIGHT OFF");
+                                }
+                                self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
+                            }
+                            Btn::Sprint => {
+                                self.player.sprint = !self.player.sprint;
+                                self.toast(if self.player.sprint { "SPRINT ON" } else { "SPRINT OFF" });
+                                self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
+                            }
+                            Btn::Element => {
+                                self.player.el = (self.player.el + 1) % ELEMENTS.len();
+                                let e = ELEMENTS[self.player.el];
+                                self.toast(format!("{} - {} ({} MP)", e.name, e.skill, e.mp as i32));
+                                self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
+                            }
+                            _ => {}
+                        }
+                        return;
+                    }
+                }
+                // Interaction prompt.
+                if self.interact.is_some() {
+                    let hit = ui::interact_hit(w, h);
+                    if hit.contains(x, y) {
+                        self.do_interact();
+                        self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
+                        return;
+                    }
+                }
+                let s = ui::ui_scale(w, h);
+                let (jx, jy) = ui::joy_center(w, h, s);
+                let jr = ui::joy_radius(s);
+                let d = ((x - jx).powi(2) + (y - jy).powi(2)).sqrt();
+                let in_joy_zone = x < jr * 3.1 && y > h - jr * 3.1;
+                if d < jr * 1.75 || in_joy_zone {
+                    self.touches.push(Touch { id, role: TouchRole::Joy, lx: 0.0, ly: 0.0 });
+                    self.update_joy();
+                    return;
+                }
+                if x > w * 0.22 {
+                    self.touches.push(Touch { id, role: TouchRole::Look, lx: x, ly: y });
+                }
+            }
+        }
+    }
+
+    fn update_joy(&mut self) {
+        let s = ui::ui_scale(self.w, self.h);
+        let (jx, jy) = ui::joy_center(self.w, self.h, s);
+        let jr = ui::joy_radius(s);
+        let joyful = self.touches.iter().find(|t| t.role == TouchRole::Joy).cloned();
+        if let Some(t) = joyful {
+            let dx = (t.lx - jx) / jr;
+            let dy = -(t.ly - jy) / jr;
+            let l = (dx * dx + dy * dy).sqrt();
+            self.joy = if l > 1.0 { V2::new(dx / l, dy / l) } else { V2::new(dx, dy) };
+        } else {
+            self.joy = V2::default();
+        }
+    }
+
+    pub fn pointer_move(&mut self, id: i64, x: f32, y: f32) {
+        let mut look_delta: Option<(f32, f32)> = None;
+        for t in self.touches.iter_mut() {
+            if t.id != id {
+                continue;
+            }
+            match t.role {
+                TouchRole::Joy => {
+                    t.lx = x;
+                    t.ly = y;
+                }
+                TouchRole::Look => {
+                    look_delta = Some((x - t.lx, y - t.ly));
+                    t.lx = x;
+                    t.ly = y;
+                }
+                _ => {}
+            }
+        }
+        if self.screen == Screen::Playing && !self.dialogue_open && self.player.dead_t <= 0.0 {
+            if let Some((dx, dy)) = look_delta {
+                self.cam_yaw -= dx * 0.0048;
+                self.cam_pitch = clamp(self.cam_pitch + dy * 0.0038, -0.48, 1.18);
+            }
+        }
+        if self.touches.iter().any(|t| t.role == TouchRole::Joy && t.id == id) {
+            self.update_joy();
+        }
+    }
+
+    pub fn pointer_up(&mut self, id: i64) {
+        let was_attack = self.touches.iter().any(|t| t.id == id && t.role == TouchRole::Button(Btn::Attack));
+        self.touches.retain(|t| t.id != id);
+        if was_attack {
+            self.attack_hold = self.touches.iter().any(|t| t.role == TouchRole::Button(Btn::Attack));
+        }
+        self.update_joy();
+    }
+
+    pub fn cancel_pointers(&mut self) {
+        self.touches.clear();
+        self.joy = V2::default();
+        self.attack_hold = false;
+    }
+
+    /// Returns true when the app should close (back pressed on the title screen).
+    pub fn on_back(&mut self) -> bool {
+        match self.screen {
+            Screen::Title => true,
+            Screen::Playing => {
+                if self.dialogue_open {
+                    self.dialogue_open = false;
+                } else {
+                    self.open_pause();
+                }
+                false
+            }
+            Screen::Paused => {
+                self.resume();
+                false
+            }
+        }
+    }
+
+    /// Called by the Android glue when the app loses focus or is paused.
+    pub fn on_os_pause(&mut self) {
+        self.cancel_pointers();
+        if self.screen == Screen::Playing {
+            self.open_pause();
+        }
+    }
+
+    pub fn open_pause(&mut self) {
+        self.cancel_pointers();
+        self.screen = Screen::Paused;
+        self.save_now(false);
+    }
+
+    pub fn resume(&mut self) {
+        self.cancel_pointers();
+        self.screen = Screen::Playing;
+    }
+
+    fn title_action(&mut self, btn: Btn) {
+        match btn {
+            Btn::Continue => self.continue_game(),
+            Btn::SeedPrev => {
+                let n = if self.seed_input == 0 { 9 } else { self.seed_input - 1 };
+                self.set_title_seed(n);
+            }
+            Btn::SeedNext => {
+                let n = (self.seed_input + 1) % 10;
+                self.set_title_seed(n);
+            }
+            Btn::SeedRandom => {
+                let mut n = 1 + (self.rng.next_u64() % 9) as u32;
+                if n == self.seed_input {
+                    n = 1 + n % 9;
+                }
+                self.set_title_seed(n);
+            }
+            Btn::Create => self.start_new_world(),
+            _ => {}
+        }
+    }
+
+    fn pause_action(&mut self, btn: Btn) {
+        match btn {
+            Btn::Resume => self.resume(),
+            Btn::Save => self.save_now(true),
+            Btn::Time => self.cycle_time(),
+            Btn::Quit => {
+                self.save_now(false);
+                self.load_pending();
+                self.install_world(0);
+                self.player = Player::default();
+                self.time_of_day = 0.47;
+                self.screen = Screen::Title;
+                self.toast("SAVE KEPT - CONTINUE WHEN READY");
+            }
+            _ => {}
+        }
+    }
+
+    fn cycle_time(&mut self) {
+        let t = self.time_of_day.rem_euclid(1.0);
+        self.time_of_day = if t < 0.2 { 0.27 } else if t < 0.4 { 0.5 } else if t < 0.62 { 0.72 } else if t < 0.85 { 0.0 } else { 0.27 };
+        let label = time_label(self.time_of_day);
+        self.toast(format!("TIME OF DAY: {label}"));
+    }
+
+    // -----------------------------------------------------------------------
+    // Player actions
+    // -----------------------------------------------------------------------
+
+    fn do_jump(&mut self) {
+        let p = &mut self.player;
+        if p.dead_t > 0.0 || self.dialogue_open {
+            return;
+        }
+        if p.fly {
+            p.vel.y = 8.5;
+        } else if p.on_ground {
+            p.vel.y = 9.2;
+            p.on_ground = false;
+        }
+    }
+
+    fn do_dodge(&mut self) {
+        if self.dialogue_open || self.player.dead_t > 0.0 || self.player.dodge_cd > 0.0 {
+            return;
+        }
+        let (j, cy) = (self.joy, self.cam_yaw);
+        let f = V2::new(cy.sin(), cy.cos());
+        let r = V2::new(cy.cos(), -cy.sin());
+        let mut d = f * j.y + r * j.x;
+        let l = (d.x * d.x + d.y * d.y).sqrt();
+        if l < 0.2 {
+            d = V2::new(self.player.yaw.sin(), self.player.yaw.cos());
+        } else {
+            d = d * (1.0 / l);
+        }
+        self.player.dodge_dir = d;
+        self.player.dodge_t = 0.32;
+        self.player.dodge_cd = 0.85;
+        self.player.invuln = self.player.invuln.max(0.42);
+        self.player.attack = None;
+        self.player.vel.x = d.x * 23.0;
+        self.player.vel.z = d.y * 23.0;
+        if self.player.fly {
+            self.player.vel.y = -3.0;
+        }
+        self.player.yaw = d.x.atan2(d.y);
+        self.burst(self.player.pos + V3::new(0.0, 0.8, 0.0), 10, [0.72, 0.90, 1.0, 0.6], 5.0, 0.35, 0.22, 1.0, 0.0);
+    }
+
+    fn try_start_attack(&mut self) {
+        if self.dialogue_open || self.player.dead_t > 0.0 || self.player.dodge_t > 0.0 || self.player.attack.is_some() {
+            return;
+        }
+        if self.player.combo_start > self.time + 0.08 {
+            return;
+        }
+        if self.time > self.player.combo_reset_at {
+            self.player.combo = 0;
+        }
+        let kind = self.player.combo as usize % ATTACKS.len();
+        let (dur, hit_t, _, _, _, _) = ATTACKS[kind];
+        // Soft auto-face: nearest enemy within 7m, else the direction we are moving, else camera.
+        let mut face = self.cam_yaw;
+        let pxz = V2::new(self.player.pos.x, self.player.pos.z);
+        let mut best = 7.0f32;
+        for e in &self.enemies {
+            if !e.alive {
+                continue;
+            }
+            let d = e.pos.dist_xz(self.player.pos);
+            if d < best && (e.pos.y - self.player.pos.y).abs() < 7.0 {
+                best = d;
+                face = (e.pos.x - self.player.pos.x).atan2(e.pos.z - self.player.pos.z);
+            }
+        }
+        if best >= 7.0 {
+            let (j, cy) = (self.joy, self.cam_yaw);
+            let f = V2::new(cy.sin(), cy.cos());
+            let r = V2::new(cy.cos(), -cy.sin());
+            let d = f * j.y + r * j.x;
+            if j.x * j.x + j.y * j.y > 0.06 {
+                face = d.x.atan2(d.y);
+            }
+        }
+        self.player.yaw = face;
+        if self.player.on_ground && !self.player.fly {
+            self.player.vel.x += face.sin() * 3.2;
+            self.player.vel.z += face.cos() * 3.2;
+        }
+        self.player.attack = Some(Attack { kind: kind as u8, t: 0.0, dur, hit_t, hit_done: false });
+        self.player.combo = ((kind + 1) % ATTACKS.len()) as u8;
+        self.player.combo_reset_at = self.time + dur + 0.72;
+        self.player.combo_start = self.time + dur + 0.05;
+        let _ = pxz;
+    }
+
+    fn do_player_hit(&mut self) {
+        let Some(atk) = self.player.attack.clone() else { return };
+        let (_, _, dmg, rng, arc, knock) = ATTACKS[atk.kind as usize % ATTACKS.len()];
+        let fx = self.player.yaw.sin();
+        let fz = self.player.yaw.cos();
+        let mut hits = Vec::new();
+        for (i, e) in self.enemies.iter().enumerate() {
+            if !e.alive {
+                continue;
+            }
+            let dx = e.pos.x - self.player.pos.x;
+            let dz = e.pos.z - self.player.pos.z;
+            let dist = (dx * dx + dz * dz).sqrt() - e.radius;
+            if dist > rng {
+                continue;
+            }
+            if (e.pos.y - self.player.pos.y).abs() > 5.5 + e.height * 0.6 {
+                continue;
+            }
+            let l = (dx * dx + dz * dz).sqrt().max(0.001);
+            let dot = clamp((dx * fx + dz * fz) / l, -1.0, 1.0);
+            if dot.acos() > arc + e.radius / l.max(1.0) * 0.35 {
+                continue;
+            }
+            hits.push((i, dmg, V2::new(dx / l, dz / l), knock, dot));
+        }
+        if hits.is_empty() {
+            let p = self.player.pos + V3::new(fx * 1.8, 1.4, fz * 1.8);
+            self.burst(p, 3, [1.0, 1.0, 1.0, 0.35], 2.5, 0.22, 0.12, 0.5, 0.0);
+            return;
+        }
+        let heavy = (dmg * 0.055).clamp(1.0, 2.2);
+        for (i, base, dir, kn, _) in hits {
+            let crit = self.rng.f() < 0.12 + rank_idx(self.player.lvl) as f32 * 0.02;
+            let amount = base * dmg_mul(self.player.lvl) * if crit { 1.6 } else { 1.0 };
+            self.hit_enemy(i, amount, dir, kn, heavy, [1.0, 0.88, 0.62, 1.0], crit);
+        }
+    }
+
+    fn hit_enemy(&mut self, idx: usize, dmg: f32, dir: V2, knock: f32, heavy: f32, col: [f32; 4], crit: bool) {
+        if idx >= self.enemies.len() || !self.enemies[idx].alive {
+            return;
+        }
+        let (pos, height, hp_after, died) = {
+            let e = &mut self.enemies[idx];
+            let rolled = (dmg + 0.5).floor().max(1.0);
+            e.hp -= rolled;
+            e.hurt_t = 0.24;
+            e.stun_t = e.stun_t.max(0.16 + heavy * 0.10);
+            e.knock.x += dir.x * knock / if e.kind == EKind::Brute { 2.2 } else { 1.0 };
+            e.knock.y += dir.y * knock / if e.kind == EKind::Brute { 2.2 } else { 1.0 };
+            let p = e.pos + V3::new(0.0, e.height * 0.68, 0.0);
+            (p, e.height, e.hp, e.hp <= 0.0)
+        };
+        let _ = height;
+        let txt = if crit { format!("{:.0}!", dmg) } else { format!("{:.0}", dmg) };
+        self.floater(pos, txt, if crit { [1.0, 0.86, 0.30, 1.0] } else { [1.0, 0.96, 0.88, 1.0] }, crit || heavy > 1.5);
+        self.burst(pos, (8.0 + heavy * 5.0) as usize, col, 7.5 * heavy, 0.38, 0.24, 9.0, 2.0);
+        self.ring(pos, 0.3, 1.6 + heavy * 0.8, 0.28, [col[0], col[1], col[2], 0.75]);
+        self.shake = self.shake.max(0.10 + heavy * 0.08);
+        let _ = hp_after;
+        if died {
+            self.kill_enemy(idx);
+        }
+    }
+
+    fn kill_enemy(&mut self, idx: usize) {
+        let (pos, xp, seed, home_dist) = {
+            let e = &mut self.enemies[idx];
+            e.alive = false;
+            e.respawn = 42.0;
+            e.chasing = false;
+            e.windup = 0.0;
+            e.knock = V2::default();
+            ((e.pos.x, world::floor_at(e.pos.x, e.pos.z), e.pos.z), e.xp, e.seed, (e.pos.x - e.home.x).hypot(e.pos.z - e.home.y))
+        };
+        let _ = home_dist;
+        let center = V3::new(pos.0, pos.1 + 1.0, pos.2);
+        self.player.kills += 1;
+        if self.quest == 1 {
+            self.quest_kills += 1;
+            if self.quest_kills == QUEST_GOAL {
+                self.quest = 2;
+                self.banner("QUEST COMPLETE", "RETURN TO ELDER MAREN FOR YOUR REWARD");
+                self.toast("FIVE GLOOMTUSKS FALLEN - CLAIM YOUR REWARD");
+            } else if self.quest_kills < QUEST_GOAL {
+                self.toast(format!("GLOOMTUSKS DEFEATED: {}/{}", self.quest_kills.min(QUEST_GOAL), QUEST_GOAL));
+            }
+        }
+        self.gain_xp(xp);
+        let n = 1 + ((seed as u32 >> 3) & 1);
+        for k in 0..n {
+            let roll = self.rng.f();
+            let kind = if roll < 0.14 { 1 } else if roll < 0.62 { 0 } else { 2 };
+            let a = self.rng.range(0.0, std::f32::consts::TAU);
+            let v = self.rng.range(1.4, 3.4);
+            self.loot.push(Loot {
+                pos: center + V3::new(self.rng.range(-0.3, 0.3), 0.4, self.rng.range(-0.3, 0.3)),
+                vel: V3::new(a.cos() * v, 5.0 + self.rng.range(0.0, 2.5) + k as f32, a.sin() * v),
+                kind,
+                t: 0.0,
+                life: 45.0,
+                spin: self.rng.range(0.0, 6.0),
+            });
+        }
+        self.burst(center, 22, [1.0, 0.82, 0.45, 0.9], 8.0, 0.7, 0.30, 6.0, 2.0);
+        self.ring(center.with_y(pos.1 + 0.2), 0.4, 3.2, 0.5, [1.0, 0.86, 0.52, 0.8]);
+        self.shake = self.shake.max(0.28);
+    }
+
+    fn do_interact(&mut self) {
+        let Some(it) = self.interact.clone() else { return };
+        match it {
+            Interact::Elder => {
+                self.dialogue_open = true;
+                self.cancel_pointers();
+            }
+            Interact::Rest(name) => {
+                self.rest_and_save();
+                self.banner("WAYPOINT RESTED", format!("{} RESTORED YOU", name.to_uppercase()));
+            }
+        }
+    }
+
+    fn rest_and_save(&mut self) {
+        let lvl = self.player.lvl;
+        self.player.hp = hp_max(lvl);
+        self.player.mp = mp_max(lvl);
+        self.player.attack = None;
+        self.save_now(false);
+        self.burst(self.player.pos + V3::new(0.0, 1.2, 0.0), 26, [0.55, 1.0, 0.9, 0.85], 5.0, 0.9, 0.25, -1.0, 1.5);
+        self.ring(self.player.pos, 0.5, 4.0, 0.6, [0.5, 1.0, 0.95, 0.8]);
+        self.toast("HEALTH AND MANA RESTORED - GAME SAVED");
+    }
+
+    fn dialogue_action(&mut self, slot: usize) {
+        let actions = self.dialogue_acts();
+        let act = if slot == 0 { actions.0 } else { actions.1 };
+        match act {
+            DialogueAct::Accept => {
+                self.quest = 1;
+                self.quest_kills = 0;
+                self.toast("QUEST ACCEPTED: CLEAR FIVE GLOOMTUSKS");
+            }
+            DialogueAct::Claim => {
+                if self.quest == 2 && self.quest_kills >= QUEST_GOAL {
+                    self.quest = 3;
+                    self.player.gold += 120;
+                    self.player.pots += 2;
+                    self.gain_xp(160);
+                    self.banner("QUEST COMPLETE", "DAWNREST REWARDS YOU WITH 120 GOLD AND 2 POTIONS");
+                    self.toast("REWARD CLAIMED: 120 GOLD, 2 POTIONS");
+                    self.burst(self.player.pos + V3::new(0.0, 1.3, 0.0), 34, [1.0, 0.86, 0.4, 0.95], 6.0, 1.0, 0.25, -1.0, 2.0);
+                }
+            }
+            DialogueAct::Rest => {
+                self.rest_and_save();
+            }
+            DialogueAct::Close => {
+                self.dialogue_open = false;
+            }
+        }
+    }
+
+    fn dialogue_acts(&self) -> (DialogueAct, DialogueAct) {
+        if self.quest == 0 {
+            (DialogueAct::Accept, DialogueAct::Close)
+        } else if self.quest == 1 && self.quest_kills < QUEST_GOAL {
+            (DialogueAct::Rest, DialogueAct::Close)
+        } else if self.quest == 2 && self.quest_kills >= QUEST_GOAL {
+            (DialogueAct::Claim, DialogueAct::Rest)
+        } else {
+            (DialogueAct::Rest, DialogueAct::Close)
+        }
+    }
+
+    pub fn dialogue_title(&self) -> String {
+        "ELDER MAREN".to_string()
+    }
+
+    pub fn dialogue_role(&self) -> String {
+        "KEEPER OF DAWNREST".to_string()
+    }
+
+    pub fn dialogue_text(&self) -> String {
+        match self.quest {
+            0 => "THE GLOOMTUSKS HAVE CROSSED THE WOODS. CLEAR FIVE OF THEM, AND DAWN-REST WILL REWARD YOU.".to_string(),
+            1 if self.quest_kills < QUEST_GOAL => format!(
+                "{} OF {} GLOOMTUSKS HAVE FALLEN. REST AT THE WAYSTONE WHEN YOU NEED STRENGTH.",
+                self.quest_kills.min(QUEST_GOAL),
+                QUEST_GOAL
+            ),
+            2 => "THE RAIDERS ARE BROKEN. TAKE THIS REWARD - YOU HAVE EARNED IT.".to_string(),
+            _ => "DAWN-REST IS IN YOUR DEBT, WANDERER. THE WAYSTONE WILL RESTORE YOU WHENEVER YOU RETURN.".to_string(),
+        }
+    }
+
+    pub fn dialogue_button_labels(&self) -> (String, String) {
+        let label = |a: DialogueAct| match a {
+            DialogueAct::Accept => "ACCEPT QUEST".to_string(),
+            DialogueAct::Claim => "CLAIM REWARD".to_string(),
+            DialogueAct::Rest => "REST AND SAVE".to_string(),
+            DialogueAct::Close => "CLOSE".to_string(),
+        };
+        let a = self.dialogue_acts();
+        (label(a.0), label(a.1))
+    }
+
+    fn use_potion(&mut self) {
+        if self.player.dead_t > 0.0 || self.player.potion_cd > 0.0 {
+            return;
+        }
+        let max_hp = hp_max(self.player.lvl);
+        if self.player.pots <= 0 {
+            self.toast("NO POTIONS - DEFEAT FOES OR REST AT A WAYPOINT");
+            return;
+        }
+        if self.player.hp >= max_hp - 0.5 {
+            self.toast("HEALTH IS ALREADY FULL");
+            return;
+        }
+        self.player.pots -= 1;
+        let heal = (max_hp * 0.55 + 20.0).min(max_hp - self.player.hp);
+        self.player.hp += heal;
+        self.player.potion_cd = 0.8;
+        let txt = format!("+{:.0}", heal);
+        self.floater(self.player.pos + V3::new(0.0, 2.4, 0.0), txt, [0.5, 1.0, 0.62, 1.0], false);
+        self.burst(self.player.pos + V3::new(0.0, 1.2, 0.0), 16, [0.45, 1.0, 0.6, 0.8], 3.5, 0.7, 0.2, -2.0, 1.0);
+        self.toast("POTION USED");
+    }
+
+    fn cast_skill(&mut self) {
+        if self.dialogue_open || self.player.dead_t > 0.0 || self.player.skill_cd > 0.0 {
+            return;
+        }
+        let elem = ELEMENTS[self.player.el];
+        let charge_super = self.player.lvl >= 8 && self.player.mp >= 70.0;
+        let mut mp_cost = elem.mp;
+        let mut cd = elem.cd;
+        let mut dmg = elem.dmg;
+        let mut radius = elem.radius;
+        let mut knock = elem.knock;
+        if charge_super {
+            mp_cost = 70.0;
+            cd = 20.0;
+            dmg *= 2.1;
+            radius *= 1.65;
+            knock *= 1.6;
+        }
+        if self.player.mp < mp_cost {
+            self.toast(format!("NOT ENOUGH MANA FOR {}", elem.skill));
+            return;
+        }
+        self.player.mp -= mp_cost;
+        self.player.skill_cd = cd;
+        self.player.skill_cd_max = cd;
+        self.player.attack = None;
+        let mut center = V2::new(self.player.pos.x, self.player.pos.z);
+        match self.player.el {
+            1 => {
+                center.x += self.player.yaw.sin() * 3.2;
+                center.y += self.player.yaw.cos() * 3.2;
+            }
+            3 => {
+                // Storm lands on the nearest foe within 20m, otherwise 9m ahead.
+                let mut best = 20.0f32;
+                let mut target = V2::new(self.player.pos.x + self.player.yaw.sin() * 9.0, self.player.pos.z + self.player.yaw.cos() * 9.0);
+                for e in &self.enemies {
+                    if e.alive {
+                        let d = e.pos.dist_xz(self.player.pos);
+                        if d < best {
+                            best = d;
+                            target = V2::new(e.pos.x, e.pos.z);
+                        }
+                    }
+                }
+                center = target;
+            }
+            _ => {}
+        }
+        let c = [elem.color[0], elem.color[1], elem.color[2], 1.0];
+        let mut hits = Vec::new();
+        for (i, e) in self.enemies.iter().enumerate() {
+            if !e.alive {
+                continue;
+            }
+            let dx = e.pos.x - center.x;
+            let dz = e.pos.z - center.y;
+            let d = (dx * dx + dz * dz).sqrt();
+            if d <= radius + e.radius && (e.pos.y - self.player.pos.y).abs() < 9.0 {
+                let l = d.max(0.01);
+                hits.push((i, V2::new(dx / l, dz / l)));
+            }
+        }
+        for (i, dir) in hits {
+            self.hit_enemy(i, dmg * dmg_mul(self.player.lvl), dir, knock, 1.6 + (charge_super as u8 as f32) * 0.8, c, false);
+            if i < self.enemies.len() && self.player.el == 2 {
+                self.enemies[i].slow_t = self.enemies[i].slow_t.max(4.5);
+            }
+        }
+        let ground = world::floor_at(center.x, center.y);
+        let c3 = V3::new(center.x, ground + 0.18, center.y);
+        let life = if charge_super { 0.8 } else { 0.55 };
+        self.ring(c3, 0.6, radius, life, [c[0], c[1], c[2], 0.95]);
+        self.ring(c3 + V3::new(0.0, 0.12, 0.0), 0.2, radius * 0.72, life * 0.8, [1.0, 1.0, 1.0, 0.8]);
+        let count = if charge_super { 58 } else { 34 };
+        self.burst(c3 + V3::new(0.0, 0.5, 0.0), count, c, 5.5 + radius * 0.55, 0.95, 0.36 + radius * 0.025, 3.0, 2.0);
+        if self.player.el == 3 {
+            // A bright vertical lightning pillar.
+            for k in 0..22 {
+                let y = k as f32 * 0.85;
+                let jitter = V3::new(((k * 37) % 7) as f32 * 0.11 - 0.33, 0.0, ((k * 53) % 5) as f32 * 0.14 - 0.28);
+                self.particles.push(Particle {
+                    pos: c3 + jitter + V3::new(0.0, y, 0.0),
+                    vel: V3::new(0.0, 2.0, 0.0),
+                    life: 0.55,
+                    max_life: 0.55,
+                    size: 0.42,
+                    color: [0.92, 0.86, 1.0, 0.95],
+                    gravity: 0.0,
+                    drag: 0.0,
+                });
+            }
+        }
+        self.shake = self.shake.max(if charge_super { 0.75 } else { 0.42 });
+        self.flash(elem.color, if charge_super { 0.30 } else { 0.18 }, 0.32);
+        let label = if charge_super { format!("{} - SUPER!", elem.skill) } else { elem.skill.to_string() };
+        self.toast(label);
+    }
+
+    fn gain_xp(&mut self, n: i32) {
+        if self.player.lvl >= MAXLV {
+            return;
+        }
+        self.player.xp += n;
+        let mut leveled = false;
+        let mut rank_up = false;
+        while self.player.lvl < MAXLV && self.player.xp >= xp_need(self.player.lvl) {
+            self.player.xp -= xp_need(self.player.lvl);
+            let r0 = rank_idx(self.player.lvl);
+            self.player.lvl += 1;
+            let r1 = rank_idx(self.player.lvl);
+            rank_up |= r1 > r0;
+            leveled = true;
+        }
+        if leveled {
+            self.player.hp = hp_max(self.player.lvl);
+            self.player.mp = mp_max(self.player.lvl);
+            let title = if rank_up { format!("RANK {}", RANKS[rank_idx(self.player.lvl)]) } else { format!("LEVEL {}", self.player.lvl) };
+            let sub = if rank_up {
+                "RANK UP - DAMAGE AND POWER INCREASED".to_string()
+            } else if self.player.lvl >= 8 {
+                format!("DAMAGE X{:.2} - SUPER SKILLS UNLOCKED AT 70 MP", dmg_mul(self.player.lvl))
+            } else {
+                format!("DAMAGE X{:.2} - VITALITY RESTORED", dmg_mul(self.player.lvl))
+            };
+            self.banner(title, sub);
+            self.flash([1.0, 0.86, 0.45], 0.36, 0.6);
+            self.ring(self.player.pos + V3::new(0.0, 0.15, 0.0), 0.4, 5.0, 0.7, [1.0, 0.88, 0.5, 0.9]);
+            self.burst(self.player.pos + V3::new(0.0, 1.2, 0.0), 40, [1.0, 0.9, 0.55, 0.95], 7.5, 1.0, 0.3, 1.0, 3.0);
+            self.save_now(false);
+        }
+    }
+
+    fn hurt_player(&mut self, dmg: f32, from: Option<V2>, knock: f32) -> bool {
+        if self.player.dead_t > 0.0 || self.player.invuln > 0.0 || self.player.dodge_t > 0.0 {
+            return false;
+        }
+        self.player.hp -= dmg;
+        self.player.invuln = 0.55;
+        self.player.hurt_t = 0.32;
+        self.player.last_hurt_t = self.time;
+        self.shake = self.shake.max(0.38);
+        self.flash([1.0, 0.12, 0.08], 0.40, 0.4);
+        if let Some(f) = from {
+            let dx = self.player.pos.x - f.x;
+            let dz = self.player.pos.z - f.y;
+            let l = (dx * dx + dz * dz).sqrt().max(0.01);
+            self.player.vel.x += dx / l * knock;
+            self.player.vel.z += dz / l * knock;
+            if self.player.on_ground {
+                self.player.vel.y = 4.2;
+                self.player.on_ground = false;
+            }
+        }
+        let txt = format!("-{:.0}", dmg);
+        self.floater(self.player.pos + V3::new(0.0, 2.3, 0.0), txt, [1.0, 0.42, 0.42, 1.0], false);
+        self.burst(self.player.pos + V3::new(0.0, 1.2, 0.0), 12, [1.0, 0.3, 0.25, 0.8], 5.0, 0.45, 0.22, 6.0, 1.0);
+        if self.player.hp <= 0.0 {
+            self.player.hp = 0.0;
+            self.player.dead_t = 1.8;
+            self.player.deaths += 1;
+            self.player.attack = None;
+            self.player.fly = false;
+            self.player.vel = V3::ZERO;
+            self.dialogue_open = false;
+            self.attack_hold = false;
+            self.banner("DEFEATED", "YOU WAKE AT THE LAST WAYPOINT");
+        }
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Update loop
+    // -----------------------------------------------------------------------
+
+    pub fn update(&mut self, dt: f32) {
+        let dt = clamp(dt, 0.0, 0.05);
+        self.time += dt;
+        // UI timers run on every screen.
+        self.banner_t = (self.banner_t - dt).max(0.0);
+        self.flash_t = (self.flash_t - dt).max(0.0);
+        for t in self.toasts.iter_mut() {
+            t.1 -= dt;
+        }
+        self.toasts.retain(|t| t.1 > 0.0);
+
+        match self.screen {
+            Screen::Title => self.update_title(dt),
+            Screen::Paused => {
+                // Camera stays still while paused, but keep transforms valid after a resize.
+                self.update_camera(0.0);
+            }
+            Screen::Playing => self.update_playing(dt),
+        }
+        self.sky = world::sky_palette(self.time_of_day);
+    }
+
+    fn update_title(&mut self, dt: f32) {
+        self.title_angle += dt * 0.055;
+        self.time_of_day = 0.44;
+        let cx = self.dawn_site.x;
+        let cz = self.dawn_site.z;
+        let ty = world::height_at(cx, cz) + 6.5;
+        self.update_title_camera(cx, ty, cz);
+    }
+
+    fn update_title_camera(&mut self, cx: f32, ty: f32, cz: f32) {
+        let target = V3::new(cx, ty, cz);
+        let dist = 27.0;
+        let a = self.title_angle;
+        let eye = target + V3::new(a.sin() * dist, 5.2 + (a * 0.7).sin() * 1.6, a.cos() * dist);
+        self.cam_pos = eye;
+        self.cam_target = target;
+        let aspect = (self.w / self.h.max(1.0)).max(0.2);
+        self.proj = Mat4::perspective(56f32.to_radians(), aspect, 0.15, 900.0);
+        self.view = Mat4::look_at(eye, target, V3::UP);
+        self.view_proj = self.proj.mul(&self.view);
+        self.shake = 0.0;
+    }
+
+    fn update_playing(&mut self, dt: f32) {
+        if !self.dialogue_open && self.player.dead_t <= 0.0 {
+            self.time_of_day = (self.time_of_day + dt / 720.0).rem_euclid(1.0);
+        }
+        // Timers.
+        let p = &mut self.player;
+        p.invuln = (p.invuln - dt).max(0.0);
+        p.hurt_t = (p.hurt_t - dt).max(0.0);
+        p.dodge_cd = (p.dodge_cd - dt).max(0.0);
+        p.skill_cd = (p.skill_cd - dt).max(0.0);
+        p.potion_cd = (p.potion_cd - dt).max(0.0);
+        p.anim_t += dt;
+
+        if self.player.dead_t > 0.0 {
+            self.player.dead_t -= dt;
+            self.update_fx(dt);
+            if self.player.dead_t <= 0.0 {
+                self.respawn_player();
+            }
+            self.update_interactions();
+            self.update_camera(dt);
+            return;
+        }
+        if self.dialogue_open {
+            self.update_fx(dt);
+            self.update_camera(dt);
+            self.update_interactions();
+            return;
+        }
+
+        self.update_player(dt);
+        self.update_enemies(dt);
+        self.update_projectiles(dt);
+        if !self.player.fly && self.player.dodge_t <= 0.0 && self.player.on_ground && self.player.hp < hp_max(self.player.lvl) && self.time - self.player.last_hurt_t > 4.0 {
+            self.player.hp = (self.player.hp + dt * 1.3).min(hp_max(self.player.lvl));
+        }
+        self.update_loot(dt);
+        self.update_fx(dt);
+        self.update_interactions();
+        self.update_region();
+        self.update_camera(dt);
+
+        // Minimap cache at 5 Hz.
+        self.mini_timer -= dt;
+        if self.mini_timer <= 0.0 {
+            self.mini_timer = 0.2;
+            self.refresh_minimap();
+        }
+
+        // Autosave every 12 seconds.
+        self.auto_save_t += dt;
+        if self.auto_save_t >= 12.0 {
+            self.auto_save_t = 0.0;
+            self.save_now(false);
+        }
+    }
+
+    fn respawn_player(&mut self) {
+        let lvl = self.player.lvl;
+        self.player.hp = hp_max(lvl);
+        self.player.mp = mp_max(lvl);
+        self.player.pos = self.spawn;
+        self.player.vel = V3::ZERO;
+        self.player.yaw = self.spawn_yaw;
+        self.player.fly = false;
+        self.player.on_ground = true;
+        self.player.attack = None;
+        self.player.invuln = 1.5;
+        self.player.gold = (self.player.gold as f32 * 0.85).floor() as i32;
+        self.cam_yaw = self.spawn_yaw;
+        self.cam_pitch = 0.27;
+        self.projectiles.clear();
+        for e in self.enemies.iter_mut() {
+            if e.alive {
+                e.chasing = false;
+                e.windup = 0.0;
+                if e.pos.dist_xz(self.spawn) < 30.0 {
+                    e.alive = false;
+                    e.respawn = 25.0;
+                }
+            }
+        }
+        self.region_name = None;
+        self.last_region = None;
+        self.banner("DAWNREST", "THE WAYSTONE CALLED YOU BACK");
+        self.burst(self.player.pos + V3::new(0.0, 1.2, 0.0), 30, [0.55, 1.0, 0.9, 0.85], 5.0, 0.9, 0.25, -1.0, 1.5);
+        self.toast("YOU LOST 15 PERCENT OF YOUR GOLD");
+        self.save_now(false);
+    }
+
+    fn update_player(&mut self, dt: f32) {
+        let (w, h) = (self.w, self.h);
+        let _ = (w, h);
+        let p = &mut self.player;
+        p.mp = (p.mp + dt * 3.4).min(mp_max(p.lvl));
+        p.anim_t += dt * 0.0; // already advanced in update_playing
+        let max_hp = hp_max(p.lvl);
+        p.hp = p.hp.min(max_hp);
+
+        // Attack progression.
+        if self.player.attack.is_some() {
+            let mut hit_now = false;
+            let mut finished = false;
+            {
+                let a = self.player.attack.as_mut().unwrap();
+                a.t += dt;
+                if !a.hit_done && a.t >= a.hit_t {
+                    a.hit_done = true;
+                    hit_now = true;
+                }
+                finished = a.t >= a.dur;
+            }
+            if hit_now {
+                self.do_player_hit();
+            }
+            if finished {
+                self.player.attack = None;
+                self.player.combo_start = self.time + 0.05;
+                self.player.combo_reset_at = self.time + 0.72;
+            }
+        }
+        if self.attack_hold && self.player.attack.is_none() && self.time >= self.player.combo_start {
+            self.try_start_attack();
+        }
+
+        // Desired planar velocity.
+        let s = ui::ui_scale(self.w, self.h);
+        let _ = s;
+        let joy = self.joy;
+        let cy = self.cam_yaw;
+        let f2 = V2::new(cy.sin(), cy.cos());
+        let r2 = V2::new(cy.cos(), -cy.sin());
+        let wish_xz = f2 * joy.y + r2 * joy.x;
+        let jump_held = self.role_button(Btn::Jump);
+        let mut landed = false;
+
+        let p = &mut self.player;
+        if p.dodge_t > 0.0 {
+            p.dodge_t = (p.dodge_t - dt).max(0.0);
+            let k = (p.dodge_t / 0.32).clamp(0.0, 1.0);
+            let sp = lerp(7.0, 23.0, k);
+            p.vel.x = p.dodge_dir.x * sp;
+            p.vel.z = p.dodge_dir.y * sp;
+            if p.fly {
+                p.vel.y = damp(p.vel.y, -1.5, 8.0, dt);
+            } else {
+                p.vel.y -= 18.0 * dt;
+            }
+        } else if p.fly {
+            let cp = self.cam_pitch;
+            let f3 = V3::new(cy.sin() * cp.cos(), -cp.sin(), cy.cos() * cp.cos());
+            let want_x = (f3.x * joy.y + r2.x * joy.x) * if p.sprint { 31.0 } else { 22.0 };
+            let want_z = (f3.z * joy.y + r2.y * joy.x) * if p.sprint { 31.0 } else { 22.0 };
+            let want_y = f3.y * joy.y * if p.sprint { 24.0 } else { 17.0 };
+            p.vel.x = damp(p.vel.x, want_x, 4.5, dt);
+            p.vel.z = damp(p.vel.z, want_z, 4.5, dt);
+            p.vel.y = damp(p.vel.y, want_y, 3.5, dt);
+            if jump_held {
+                p.vel.y = (p.vel.y + 30.0 * dt).min(11.0);
+            }
+            // Camera-relative facing.
+            let hx = p.vel.x;
+            let hz = p.vel.z;
+            if hx * hx + hz * hz > 1.0 {
+                let target = hx.atan2(hz);
+                p.yaw = damp_ang(p.yaw, target, 8.0, dt);
+            } else {
+                p.yaw = damp_ang(p.yaw, cy, 4.0, dt);
+            }
+        } else {
+            let mut speed = if p.sprint { 10.2 } else { 6.4 };
+            if world::height_at(p.pos.x, p.pos.z) < 0.2 {
+                speed *= 0.68;
+            }
+            if p.attack.is_some() {
+                speed *= 0.32;
+            }
+            let want_x = wish_xz.x * speed;
+            let want_z = wish_xz.y * speed;
+            let accel = if p.on_ground { 15.0 } else { 4.5 };
+            p.vel.x = damp(p.vel.x, want_x, accel, dt);
+            p.vel.z = damp(p.vel.z, want_z, accel, dt);
+            p.vel.y -= 24.0 * dt;
+            let wl = wish_xz.x * wish_xz.x + wish_xz.y * wish_xz.y;
+            if wl > 0.03 && p.attack.is_none() {
+                let target = wish_xz.x.atan2(wish_xz.y);
+                p.yaw = damp_ang(p.yaw, target, 11.0, dt);
+            }
+        }
+
+        // Integrate.
+        let mut np = p.pos + p.vel * dt;
+        // Push out of settlement structures.
+        if p.dodge_t > 16.0 {
+            // unreachable: dodge_t counts down; kept for safety
+        }
+        let cols = world::colliders_near(np.x, np.z);
+        for c in &cols {
+            let (nx, nz) = c.resolve(np.x, np.z, 0.55);
+            np.x = nx;
+            np.z = nz;
+        }
+        if np.x.abs() > 1.0e7 || np.z.abs() > 1.0e7 || !np.x.is_finite() || !np.z.is_finite() {
+            np.x = self.spawn.x;
+            np.z = self.spawn.z;
+            np.y = self.spawn.y;
+        }
+        let floor = world::floor_at(np.x, np.z);
+        if p.fly {
+            if np.y <= floor {
+                np.y = floor;
+                p.fly = false;
+                p.on_ground = true;
+                p.vel.y = 0.0;
+                landed = true;
+            } else {
+                p.on_ground = false;
+            }
+        } else if np.y <= floor {
+            np.y = floor;
+            p.vel.y = 0.0;
+            p.on_ground = true;
+        } else {
+            p.on_ground = false;
+        }
+        p.pos = np;
+        if landed {
+            self.toast("LANDED");
+        }
+    }
+
+    fn spawn_enemy(&mut self, key: (i32, i32), kind: EKind, home: V2, lvl: i32, seed: i32) {
+        let h = world::floor_at(home.x, home.y);
+        let (hp, dmg, speed, xp, radius, height, range) = match kind {
+            EKind::Raider => (42.0 + 15.0 * lvl as f32, 8.0 + 2.2 * lvl as f32, 5.1, 16 + 5 * lvl, 0.68, 2.05, 2.35),
+            EKind::Brute => (92.0 + 31.0 * lvl as f32, 14.0 + 3.1 * lvl as f32, 3.5, 32 + 9 * lvl, 1.05, 2.85, 3.05),
+            EKind::Wisp => (34.0 + 11.0 * lvl as f32, 9.0 + 2.2 * lvl as f32, 4.0, 22 + 6 * lvl, 0.72, 1.55, 24.0),
+        };
+        self.enemies.push(Enemy {
+            key,
+            kind,
+            pos: V3::new(home.x, if kind == EKind::Wisp { h + 2.7 } else { h }, home.y),
+            home,
+            yaw: self.rng.range(0.0, std::f32::consts::TAU),
+            hp,
+            max_hp: hp,
+            lvl,
+            radius,
+            height,
+            speed,
+            dmg,
+            xp,
+            alive: true,
+            respawn: 0.0,
+            atk_cd: self.rng.range(0.0, 1.5),
+            windup: 0.0,
+            attack_range: range,
+            hurt_t: 0.0,
+            stun_t: 0.0,
+            slow_t: 0.0,
+            anim: self.rng.range(0.0, 6.0),
+            seed,
+            chasing: false,
+            knock: V2::default(),
+            wander_t: self.rng.range(0.0, 3.0),
+            wander_ang: self.rng.range(0.0, std::f32::consts::TAU),
+            wander_move: true,
+        });
+    }
+
+    fn manage_enemies(&mut self, dt: f32) {
+        let pp = self.player.pos;
+        // Respawn timers and despawn far-away foes.
+        for e in self.enemies.iter_mut() {
+            if !e.alive {
+                e.respawn -= dt;
+                if e.respawn <= 0.0 && e.home.x.hypot(e.home.y).is_finite() {
+                    let dx = e.home.x - pp.x;
+                    let dz = e.home.y - pp.z;
+                    if dx * dx + dz * dz < 190.0 * 190.0 {
+                        e.alive = true;
+                        e.hp = e.max_hp;
+                        e.respawn = 0.0;
+                        e.chasing = false;
+                        e.windup = 0.0;
+                        e.atk_cd = 1.0;
+                        e.stun_t = 0.0;
+                        e.slow_t = 0.0;
+                        e.knock = V2::default();
+                        e.pos.x = e.home.x;
+                        e.pos.z = e.home.y;
+                        e.pos.y = world::floor_at(e.home.x, e.home.y) + if e.kind == EKind::Wisp { 2.7 } else { 0.0 };
+                    }
+                }
+            }
+        }
+        self.enemies.retain(|e| {
+            let dx = e.pos.x - pp.x;
+            let dz = e.pos.z - pp.z;
+            e.alive || dx * dx + dz * dz < 215.0 * 215.0
+        });
+
+        const ECELL: f32 = 34.0;
+        let pcx = (pp.x / ECELL).floor() as i32;
+        let pcz = (pp.z / ECELL).floor() as i32;
+        let live = self.enemies.iter().filter(|e| e.alive).count();
+        if live >= 26 {
+            return;
+        }
+        let mut candidates: Vec<((i32, i32), EKind, V2, i32, i32)> = Vec::new();
+        for dz in -4..=4 {
+            for dx in -4..=4 {
+                if dx * dx + dz * dz > 19 {
+                    continue;
+                }
+                let cx = pcx + dx;
+                let cz = pcz + dz;
+                let key = (cx, cz);
+                if self.enemies.iter().any(|e| e.key == key) {
+                    continue;
+                }
+                let h0 = world::hash2(cx, cz, 7000);
+                if h0 > 0.58 {
+                    continue;
+                }
+                let mut hx = (cx as f32 + 0.18 + 0.64 * world::hash2(cx, cz, 7001)) * ECELL;
+                let mut hz = (cz as f32 + 0.18 + 0.64 * world::hash2(cx, cz, 7002)) * ECELL;
+                let d2 = (hx - pp.x).powi(2) + (hz - pp.z).powi(2);
+                if d2 < 55.0 * 55.0 || d2 > 160.0 * 160.0 {
+                    continue;
+                }
+                // Keep the friendly core of each settlement safe.
+                let mut safe = false;
+                for s in world::sites_near(hx, hz, 360.0) {
+                    let d = (hx - s.x).hypot(hz - s.z);
+                    if d < s.clear * 0.66 {
+                        safe = true;
+                        break;
+                    }
+                }
+                if safe {
+                    continue;
+                }
+                if world::height_at(hx, hz) < 1.4 {
+                    // Nudge toward higher ground once.
+                    for off in [(9.0, 0.0), (-9.0, 0.0), (0.0, 9.0), (0.0, -9.0)] {
+                        if world::height_at(hx + off.0, hz + off.1) >= 1.4 {
+                            hx += off.0;
+                            hz += off.1;
+                            break;
+                        }
+                    }
+                }
+                if world::height_at(hx, hz) < 1.1 {
+                    continue;
+                }
+                let hk = world::hash2(cx, cz, 7003);
+                let kind = if hk < 0.56 { EKind::Raider } else if hk < 0.82 { EKind::Brute } else { EKind::Wisp };
+                let r = (hx * hx + hz * hz).sqrt();
+                let lvl = (1 + (r / 420.0).floor() as i32).clamp(1, 12);
+                let seed = (world::hash2(cx, cz, 7004) * 1e9) as i32;
+                candidates.push((key, kind, V2::new(hx, hz), lvl, seed));
+            }
+        }
+        // Spawn closest cells first so the action appears without waiting.
+        candidates.sort_by(|a, b| {
+            let da = (a.2.x - pp.x).powi(2) + (a.2.y - pp.z).powi(2);
+            let db = (b.2.x - pp.x).powi(2) + (b.2.y - pp.z).powi(2);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for (key, kind, home, lvl, seed) in candidates.into_iter().take(26usize.saturating_sub(live)) {
+            self.spawn_enemy(key, kind, home, lvl, seed);
+        }
+    }
+
+    fn update_enemies(&mut self, dt: f32) {
+        self.manage_enemies(dt);
+        let pp = self.player.pos;
+        let player_alive = self.player.dead_t <= 0.0;
+        let mut melee_hits: Vec<(f32, V2, f32)> = Vec::new();
+        let mut shots: Vec<Projectile> = Vec::new();
+        let mut n = self.enemies.len();
+        let mut i = 0;
+        while i < n {
+            let mut e = self.enemies[i].clone();
+            if !e.alive {
+                i += 1;
+                continue;
+            }
+            // Timers.
+            e.hurt_t = (e.hurt_t - dt).max(0.0);
+            e.stun_t = (e.stun_t - dt).max(0.0);
+            e.slow_t = (e.slow_t - dt).max(0.0);
+            e.atk_cd = (e.atk_cd - dt).max(0.0);
+            e.anim += dt;
+
+            let dx = pp.x - e.pos.x;
+            let dz = pp.z - e.pos.z;
+            let dist = (dx * dx + dz * dz).sqrt();
+            let dy = (pp.y + 1.0) - e.pos.y;
+            let aggro_r = match e.kind {
+                EKind::Raider => 27.0,
+                EKind::Brute => 25.0,
+                EKind::Wisp => 31.0,
+            };
+            let home_d = (e.pos.x - e.home.x).hypot(e.pos.z - e.home.y);
+            if player_alive && dist < aggro_r && dy.abs() < 13.0 && home_d < 52.0 {
+                e.chasing = true;
+            } else if !player_alive || dist > aggro_r * 1.8 || home_d > 58.0 {
+                e.chasing = false;
+            }
+            let ux = if dist > 0.001 { dx / dist } else { 0.0 };
+            let uz = if dist > 0.001 { dz / dist } else { 1.0 };
+            let speed = e.speed * if e.slow_t > 0.0 { 0.42 } else { 1.0 };
+
+            if e.windup > 0.0 {
+                if e.stun_t <= 0.0 {
+                    e.windup -= dt;
+                    if e.windup <= 0.0 {
+                        match e.kind {
+                            EKind::Wisp => {
+                                let origin = V3::new(e.pos.x, e.pos.y + 0.25, e.pos.z);
+                                let target = V3::new(pp.x, pp.y + 1.15, pp.z);
+                                let dir = (target - origin).norm();
+                                shots.push(Projectile {
+                                    pos: origin + dir * 0.7,
+                                    vel: dir * 15.0,
+                                    life: 4.0,
+                                    dmg: e.dmg,
+                                    hostile: true,
+                                    color: [0.72, 0.45, 1.0, 0.95],
+                                });
+                            }
+                            _ => {
+                                if player_alive && dist < e.attack_range + 1.35 && dy.abs() < 3.6 {
+                                    melee_hits.push((e.dmg, V2::new(e.pos.x, e.pos.z), 6.0));
+                                }
+                            }
+                        }
+                        e.atk_cd = match e.kind {
+                            EKind::Raider => 1.55,
+                            EKind::Brute => 2.15,
+                            EKind::Wisp => 2.45,
+                        };
+                    }
+                }
+            } else if e.stun_t <= 0.0 {
+                if e.chasing {
+                    let target_yaw = dx.atan2(dz);
+                    e.yaw = damp_ang(e.yaw, target_yaw, 8.0, dt);
+                    match e.kind {
+                        EKind::Wisp => {
+                            let radial = if dist > 10.5 { 1.0 } else if dist < 6.0 { -0.9 } else { 0.0 };
+                            let sx = -uz;
+                            let sz = ux;
+                            e.pos.x += (ux * radial + sx * 0.45) * speed * dt;
+                            e.pos.z += (uz * radial + sz * 0.45) * speed * dt;
+                            if dist < 23.0 && dist > 2.6 && e.atk_cd <= 0.0 {
+                                e.windup = 0.55;
+                            }
+                        }
+                        _ => {
+                            let reach = e.attack_range - 0.25;
+                            if dist > reach {
+                                e.pos.x += ux * speed * dt;
+                                e.pos.z += uz * speed * dt;
+                            }
+                            if dist <= e.attack_range && e.atk_cd <= 0.0 {
+                                e.windup = if e.kind == EKind::Brute { 0.55 } else { 0.42 };
+                            }
+                        }
+                    }
+                } else {
+                    // Wander near home.
+                    e.wander_t -= dt;
+                    if e.wander_t <= 0.0 {
+                        e.wander_t = self.rng.range(2.2, 5.5);
+                        e.wander_ang = self.rng.range(0.0, std::f32::consts::TAU);
+                        e.wander_move = self.rng.f() < 0.58;
+                    }
+                    let to_home_x = e.home.x - e.pos.x;
+                    let to_home_z = e.home.y - e.pos.z;
+                    if to_home_x.hypot(to_home_z) > 9.0 {
+                        e.wander_ang = to_home_x.atan2(to_home_z);
+                        e.wander_move = true;
+                    }
+                    if e.wander_move {
+                        e.pos.x += e.wander_ang.sin() * e.speed * 0.34 * dt;
+                        e.pos.z += e.wander_ang.cos() * e.speed * 0.34 * dt;
+                    }
+                    e.yaw = damp_ang(e.yaw, e.wander_ang, 3.0, dt);
+                }
+            }
+            // Knockback and leash.
+            e.pos.x += e.knock.x * dt;
+            e.pos.z += e.knock.y * dt;
+            let kd = (1.0 - 7.5 * dt).max(0.0);
+            e.knock.x *= kd;
+            e.knock.y *= kd;
+            let hx = e.pos.x - e.home.x;
+            let hz = e.pos.z - e.home.y;
+            let hd = hx.hypot(hz);
+            if hd > 62.0 {
+                e.pos.x = e.home.x + hx / hd * 62.0;
+                e.pos.z = e.home.y + hz / hd * 62.0;
+                e.chasing = false;
+                e.windup = 0.0;
+            }
+            let floor = world::floor_at(e.pos.x, e.pos.z);
+            if e.kind == EKind::Wisp {
+                let target_y = floor + 2.7 + (self.time * 2.2 + e.seed as f32 * 0.001).sin() * 0.45;
+                e.pos.y = damp(e.pos.y, target_y, 6.0, dt);
+            } else {
+                e.pos.y = floor;
+            }
+            self.enemies[i] = e;
+            i += 1;
+            let _ = &mut n;
+        }
+        for (dmg, from, knock) in melee_hits {
+            self.hurt_player(dmg, Some(from), knock);
+        }
+        for s in shots {
+            if self.projectiles.len() < 40 {
+                self.projectiles.push(s);
+            }
+        }
+    }
+
+    fn update_projectiles(&mut self, dt: f32) {
+        let pp = self.player.pos;
+        let mut i = 0;
+        while i < self.projectiles.len() {
+            let mut p = self.projectiles[i].clone();
+            p.pos += p.vel * dt;
+            p.life -= dt;
+            let mut remove = p.life <= 0.0;
+            if p.pos.y < world::floor_at(p.pos.x, p.pos.z) + 0.05 {
+                remove = true;
+                self.burst(p.pos, 5, [p.color[0], p.color[1], p.color[2], 0.5], 2.0, 0.3, 0.16, 2.0, 0.5);
+            }
+            if !remove && p.hostile && self.player.dead_t <= 0.0 {
+                let d = (p.pos.x - pp.x).powi(2) + (p.pos.z - pp.z).powi(2) + (p.pos.y - (pp.y + 1.0)).powi(2);
+                if d < 1.25 * 1.25 {
+                    if self.hurt_player(p.dmg, Some(V2::new(p.pos.x, p.pos.z)), 4.0) {
+                        remove = true;
+                        self.burst(p.pos, 10, [p.color[0], p.color[1], p.color[2], 0.8], 4.0, 0.4, 0.22, 2.0, 0.5);
+                    } else if self.player.invuln <= 0.0 && self.player.dodge_t <= 0.0 {
+                        remove = true;
+                    } else {
+                        // Dodged: let it pass without hitting again this frame.
+                    }
+                }
+            }
+            if remove {
+                self.projectiles.remove(i);
+            } else {
+                self.projectiles[i] = p;
+                i += 1;
+            }
+        }
+    }
+
+    fn update_loot(&mut self, dt: f32) {
+        let pp = self.player.pos;
+        let mut i = 0;
+        while i < self.loot.len() {
+            let mut l = self.loot[i].clone();
+            l.t += dt;
+            l.life -= dt;
+            l.spin += dt * 2.4;
+            if l.t < 0.85 {
+                l.vel.y -= 19.0 * dt;
+                l.pos += l.vel * dt;
+                let fl = world::floor_at(l.pos.x, l.pos.z) + 0.5;
+                if l.pos.y < fl {
+                    l.pos.y = fl;
+                    l.vel.y = l.vel.y.abs() * 0.28;
+                    l.vel.x *= 0.6;
+                    l.vel.z *= 0.6;
+                }
+            } else {
+                let target = pp + V3::new(0.0, 1.0, 0.0);
+                let d = target - l.pos;
+                let dist = d.len();
+                if dist > 0.001 {
+                    let pull = ((1.0 - dist / 7.0).clamp(0.15, 1.0) * 19.0 * dt).min(dist);
+                    l.pos += d * (pull / dist);
+                }
+            }
+            let center = pp + V3::new(0.0, 1.0, 0.0);
+            let d = l.pos.dist(center);
+            let mut remove = l.life <= 0.0;
+            if d < 1.7 && l.t > 0.42 {
+                remove = true;
+                match l.kind {
+                    0 => {
+                        let g = 5 + self.rng.range(0.0, 10.0 + self.player.lvl as f32) as i32;
+                        self.player.gold += g;
+                        self.floater(pp + V3::new(0.0, 2.3, 0.0), format!("+{} GOLD", g), [1.0, 0.84, 0.34, 1.0], false);
+                    }
+                    1 => {
+                        self.player.pots += 1;
+                        self.toast("FOUND A POTION");
+                    }
+                    _ => {
+                        let max_mp = mp_max(self.player.lvl);
+                        self.player.mp = (self.player.mp + 14.0).min(max_mp);
+                        self.gain_xp(3);
+                        self.floater(pp + V3::new(0.0, 2.3, 0.0), "+MANA", [0.45, 1.0, 0.72, 1.0], false);
+                    }
+                }
+                let c = match l.kind {
+                    0 => [1.0, 0.82, 0.3, 0.8],
+                    1 => [1.0, 0.3, 0.4, 0.8],
+                    _ => [0.4, 1.0, 0.65, 0.8],
+                };
+                self.burst(l.pos, 5, c, 2.2, 0.35, 0.16, 1.0, 0.5);
+            }
+            if remove {
+                self.loot.remove(i);
+            } else {
+                self.loot[i] = l;
+                i += 1;
+            }
+        }
+        while self.loot.len() > 56 {
+            self.loot.remove(0);
+        }
+    }
+
+    fn update_fx(&mut self, dt: f32) {
+        for p in self.particles.iter_mut() {
+            p.vel.y -= p.gravity * dt;
+            let kd = (1.0 - p.drag * dt).max(0.0);
+            p.vel.x *= kd;
+            p.vel.z *= kd;
+            p.pos += p.vel * dt;
+            p.life -= dt;
+        }
+        self.particles.retain(|p| p.life > 0.0);
+        for r in self.rings.iter_mut() {
+            r.life -= dt;
+            let u = 1.0 - (r.life / r.max_life).clamp(0.0, 1.0);
+            r.radius = lerp(r.max_radius * 0.15, r.max_radius, smoothstep(0.0, 1.0, u));
+        }
+        self.rings.retain(|r| r.life > 0.0);
+        for f in self.floaters.iter_mut() {
+            f.pos.y += dt * 1.25;
+            f.life -= dt;
+        }
+        self.floaters.retain(|f| f.life > 0.0);
+        self.shake = damp(self.shake, 0.0, 9.0, dt);
+    }
+
+    fn update_interactions(&mut self) {
+        let pp = self.player.pos;
+        let mut found: Option<Interact> = None;
+        let d_elder = ((pp.x - self.elder.x).powi(2) + (pp.z - self.elder.y).powi(2)).sqrt();
+        if d_elder < 5.6 && (pp.y - world::floor_at(self.elder.x, self.elder.y)).abs() < 4.0 {
+            found = Some(Interact::Elder);
+        }
+        if found.is_none() {
+            for s in world::sites_near(pp.x, pp.z, 40.0) {
+                let d = ((pp.x - s.pad_x).powi(2) + (pp.z - s.pad_z).powi(2)).sqrt();
+                if d < 5.2 {
+                    found = Some(Interact::Rest(s.name));
+                    break;
+                }
+            }
+        }
+        self.interact = found;
+    }
+
+    fn update_region(&mut self) {
+        let pp = self.player.pos;
+        let mut name: Option<String> = None;
+        let mut kind = "";
+        for s in world::sites_near(pp.x, pp.z, 380.0) {
+            let d = (pp.x - s.x).hypot(pp.z - s.z);
+            if d < s.r * 0.9 {
+                name = Some(s.name.clone());
+                kind = s.kind.as_str();
+                break;
+            }
+        }
+        if name != self.region_name {
+            if let Some(n) = &name {
+                if self.last_region.as_deref() != Some(n.as_str()) && self.banner_t <= 0.25 {
+                    self.banner(n.clone(), kind.to_uppercase());
+                }
+                self.last_region = Some(n.clone());
+            }
+            self.region_name = name;
+        }
+    }
+
+    fn update_camera(&mut self, dt: f32) {
+        let aspect = (self.w / self.h.max(1.0)).max(0.2);
+        if self.screen == Screen::Title {
+            let cx = self.dawn_site.x;
+            let cz = self.dawn_site.z;
+            let ty = world::height_at(cx, cz) + 6.5;
+            self.update_title_camera(cx, ty, cz);
+            return;
+        }
+        let p = self.player.pos;
+        let target = p + V3::new(0.0, if self.player.fly { 1.7 } else { 2.15 }, 0.0);
+        let dist = if self.player.fly { 8.4 } else { 7.0 };
+        let cp = self.cam_pitch.clamp(-0.48, 1.18);
+        let cy = self.cam_yaw;
+        let dir = V3::new(cy.sin() * cp.cos(), -cp.sin(), cy.cos() * cp.cos());
+        let mut eye = target - dir * dist;
+        let min_y = world::height_at(eye.x, eye.z).max(0.35) + 0.85;
+        if eye.y < min_y {
+            eye.y = min_y;
+        }
+        if self.shake > 0.001 {
+            let s = self.shake;
+            let t = self.time;
+            eye += V3::new(t.sin() * 0.10 + (t * 1.7 + 1.3).sin() * 0.07, (t * 76.0).sin() * 0.06, (t * 65.0).cos() * 0.08) * s;
+        }
+        self.cam_pos = eye;
+        self.cam_target = target;
+        self.proj = Mat4::perspective(62f32.to_radians(), aspect, 0.12, 900.0);
+        self.view = Mat4::look_at(eye, target, V3::UP);
+        self.view_proj = self.proj.mul(&self.view);
+        let _ = dt;
+    }
+
+    fn refresh_minimap(&mut self) {
+        let (px, pz) = (self.player.pos.x, self.player.pos.z);
+        let span = self.mini_span;
+        let n = 11;
+        let step = span / n as f32;
+        for j in 0..n {
+            for i in 0..n {
+                let x = px + (i as f32 - (n as f32 - 1.0) * 0.5) * step;
+                let z = pz + (j as f32 - (n as f32 - 1.0) * 0.5) * step;
+                let h = world::height_at(x, z);
+                let col = if h < 0.0 {
+                    [0.10, 0.30, 0.52, 1.0]
+                } else {
+                    let b = world::biome_at(x, z, h, world::slope_at(x, z) * 0.5);
+                    let c = world::terrain_color(b, x, z, h, 0.3);
+                    let lum = (0.82 + clamp(h / 150.0, 0.0, 0.25)).min(1.15);
+                    [(c[0] * lum).min(1.0), (c[1] * lum).min(1.0), (c[2] * lum).min(1.0), 1.0]
+                };
+                self.mini_cols[j * n + i] = col;
+            }
+        }
+    }
+
+    pub fn minimap_grid_size() -> usize {
+        11
+    }
+
+    /// Focus point for chunk streaming (camera target on title, player in game).
+    pub fn focus_point(&self) -> V3 {
+        if self.screen == Screen::Title {
+            V3::new(self.dawn_site.x, 0.0, self.dawn_site.z)
+        } else {
+            self.player.pos
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DialogueAct {
+    Accept,
+    Claim,
+    Rest,
+    Close,
+}
+
+pub fn time_label(tod: f32) -> &'static str {
+    let t = tod.rem_euclid(1.0);
+    if t < 0.20 || t >= 0.84 {
+        "NIGHT"
+    } else if t < 0.34 {
+        "DAWN"
+    } else if t < 0.64 {
+        "DAY"
+    } else if t < 0.76 {
+        "GOLDEN HOUR"
+    } else {
+        "DUSK"
+    }
+}
+
+/// Parse the line-based save format. Returns None for invalid or partial data.
+pub fn parse_save(raw: &str) -> Option<SaveData> {
+    let mut s = SaveData::default();
+    let mut version = 0;
+    let mut has_lvl = false;
+    for line in raw.lines() {
+        let Some((k, v)) = line.split_once('=') else { continue };
+        let v = v.trim();
+        match k.trim() {
+            "v" => version = v.parse().ok()?,
+            "seed" => s.seed = v.parse().unwrap_or(0),
+            "lvl" => {
+                s.lvl = v.parse().unwrap_or(1);
+                has_lvl = true;
+            }
+            "xp" => s.xp = v.parse().unwrap_or(0),
+            "gold" => s.gold = v.parse().unwrap_or(0),
+            "pots" => s.pots = v.parse().unwrap_or(0),
+            "kills" => s.kills = v.parse().unwrap_or(0),
+            "deaths" => s.deaths = v.parse().unwrap_or(0),
+            "hp" => s.hp = v.parse().unwrap_or(100.0),
+            "mp" => s.mp = v.parse().unwrap_or(60.0),
+            "el" => s.el = v.parse().unwrap_or(0),
+            "x" => s.x = v.parse().unwrap_or(f32::NAN),
+            "z" => s.z = v.parse().unwrap_or(f32::NAN),
+            "yaw" => s.yaw = v.parse().unwrap_or(0.0),
+            "cam_yaw" => s.cam_yaw = v.parse().unwrap_or(0.0),
+            "cam_pitch" => s.cam_pitch = v.parse().unwrap_or(0.27),
+            "tod" => s.tod = v.parse().unwrap_or(0.42),
+            "quest" => s.quest = v.parse().unwrap_or(0),
+            "qkills" => s.qkills = v.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    if version == 1 && has_lvl && s.lvl >= 1 && s.lvl <= MAXLV {
+        Some(s)
+    } else {
+        None
+    }
+}
+
+pub fn load_from_file(path: &std::path::Path) -> Option<SaveData> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    parse_save(&raw)
+}
+
+impl Game {
+    pub fn build_sky(&self, ui: &mut UiBatch) {
+        crate::hud::draw_sky(self, ui);
+    }
+    pub fn build_ui(&self, ui: &mut UiBatch) {
+        crate::hud::draw_ui(self, ui);
+    }
+}
+
+#[allow(dead_code)]
+fn unused(_: BoxCollider, _: V3) {}
