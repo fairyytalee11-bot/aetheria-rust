@@ -1,0 +1,118 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      import_sources:
+        description: "Import the full source archive into main before building (first run only)"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Create a GitHub release with this tag after the build (for example v1.0.0)"
+        type: string
+        default: ""
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SOURCE_URL: "https://aetheria-rust-files-bms51x-preview.freebuff.site/aetheria-rust-source.zip"
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Import source archive (first run only)
+        if: github.event_name == 'workflow_dispatch' && inputs.import_sources == true
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Downloading source archive from $SOURCE_URL"
+          curl -fsSL --retry 3 --retry-delay 2 -o /tmp/aetheria-rust-source.zip "$SOURCE_URL"
+          rm -rf /tmp/aetheria-src
+          mkdir -p /tmp/aetheria-src
+          unzip -q /tmp/aetheria-rust-source.zip -d /tmp/aetheria-src
+          cp -a /tmp/aetheria-src/. .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Import Aetheria Rust source and APK"
+            git push origin HEAD:main
+          else
+            echo "Source archive is already in the repository."
+          fi
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Rust with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - name: Set up the Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android platform, build-tools and NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "platform-tools"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+
+      - name: Run host gameplay tests
+        run: cargo test --test gameplay -- --test-threads=1
+
+      - name: Build signed APK for arm64 and x86_64
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x build-android.sh
+          ./build-android.sh
+          ls -lh dist/Aetheria-rust.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aetheria-rust-apk
+          path: dist/Aetheria-rust.apk
+          if-no-files-found: error
+
+      - name: Attach APK to an existing release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Aetheria-rust.apk
+          fail_on_unmatched_files: true
+
+      - name: Create a release with the APK
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: AETHERIA ${{ inputs.release_tag }}
+          body: |
+            Native Rust build of AETHERIA for Android.
+
+            Download **Aetheria-rust.apk** below and install it on an Android 8.0+ phone (arm64).
+            The APK also contains an x86_64 library for emulators.
+
+            See the README and BUILDING.md in the repository for install steps, controls and build steps.
+          files: dist/Aetheria-rust.apk
+          fail_on_unmatched_files: true
+          make_latest: true
