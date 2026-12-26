@@ -511,6 +511,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
             let label = match it {
                 game::Interact::Elder => "TALK TO ELDER MAREN",
                 game::Interact::Rest(_) => "REST AT WAYSTONE",
+                game::Interact::Teleport(_) => "TELEPORT TO DAWNREST",
             };
             ui.gold_button(&hit, 14.0 * s);
             ui.text_centered_shadow(hit.cx(), hit.cy() - 6.5 * s, 10.5 * s, DARK, label, true);

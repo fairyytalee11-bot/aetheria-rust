@@ -336,6 +336,7 @@ pub struct Floater {
 pub enum Interact {
     Elder,
     Rest(String),
+    Teleport(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1507,6 +1508,21 @@ impl Game {
             Interact::Rest(name) => {
                 self.rest_and_save();
                 self.banner("WAYPOINT RESTED", format!("{} RESTORED YOU", name.to_uppercase()));
+            }
+            Interact::Teleport(name) => {
+                let sx = self.spawn.x;
+                let sz = self.spawn.z;
+                let sy = world::floor_at(sx, sz) + 0.05;
+                self.player.pos = V3::new(sx, sy, sz);
+                self.player.vel = V3::ZERO;
+                self.player.yaw = self.spawn_yaw;
+                self.cam_yaw = self.spawn_yaw;
+                self.cam_pitch = 0.27;
+                self.burst(V3::new(sx, sy + 1.0, sz), 34, [0.55, 1.0, 0.95, 0.9], 6.0, 1.0, 0.28, -1.0, 2.0);
+                self.ring(V3::new(sx, sy + 0.2, sz), 0.5, 5.0, 0.7, [0.5, 1.0, 0.95, 0.85]);
+                self.shake = self.shake.max(0.2);
+                self.banner("TELEPORTED", format!("{} TO DAWNREST", name.to_uppercase()));
+                self.toast("TELEPORTED TO DAWNREST");
             }
         }
     }
@@ -2951,7 +2967,11 @@ impl Game {
             for s in world::sites_near(pp.x, pp.z, 40.0) {
                 let d = ((pp.x - s.pad_x).powi(2) + (pp.z - s.pad_z).powi(2)).sqrt();
                 if d < 5.2 {
-                    found = Some(Interact::Rest(s.name));
+                    if s.kind == world::Kind::Tree {
+                        found = Some(Interact::Teleport(s.name));
+                    } else {
+                        found = Some(Interact::Rest(s.name));
+                    }
                     break;
                 }
             }
