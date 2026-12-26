@@ -21,18 +21,7 @@ pub fn draw_sky(g: &Game, ui: &mut UiBatch) {
     let s = ui::ui_scale(w, h);
     let pal = &g.sky;
     let mid = h * 0.60;
-    let top = [pal.top[0], pal.top[1], pal.top[2], 1.0];
-    let hor = [pal.horizon[0], pal.horizon[1], pal.horizon[2], 1.0];
-    let low = [hor[0] * 0.76, hor[1] * 0.78, hor[2] * 0.82, 1.0];
-    ui.gradient_rect(0.0, 0.0, w, mid, top, hor);
-    ui.gradient_rect(0.0, mid, w, h - mid, hor, low);
-    // Soft horizon glow band (brightens the sky near the horizon at day).
-    if pal.star_alpha < 0.5 {
-        let glow = [pal.sun_color[0], pal.sun_color[1], pal.sun_color[2], 0.18];
-        ui.gradient_rect(0.0, mid - 18.0 * s, w, 36.0 * s, [glow[0], glow[1], glow[2], 0.0], glow);
-        ui.gradient_rect(0.0, mid, w, 36.0 * s, glow, [glow[0], glow[1], glow[2], 0.0]);
-    }
-
+    // 2D sky gradient dropped: the 3D sky sphere covers the view now.
     // Stars at night.
     if pal.star_alpha > 0.02 {
         for i in 0..110 {

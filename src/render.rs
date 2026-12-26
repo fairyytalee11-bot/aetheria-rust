@@ -81,16 +81,18 @@ attribute vec3 a_norm;
 attribute vec4 a_color;
 uniform mat4 u_mvp;
 uniform vec3 u_cam_pos;
+uniform vec3 u_offset;
 varying vec3 v_norm;
 varying vec4 v_color;
 varying float v_dist;
 varying vec3 v_pos;
 void main() {
-    gl_Position = u_mvp * vec4(a_pos, 1.0);
+    vec3 wpos = a_pos + u_offset;
+    gl_Position = u_mvp * vec4(wpos, 1.0);
     v_norm = a_norm;
     v_color = a_color;
-    v_dist = distance(a_pos, u_cam_pos);
-    v_pos = a_pos;
+    v_dist = distance(wpos, u_cam_pos);
+    v_pos = wpos;
 }
 "#;
 
@@ -105,6 +107,7 @@ uniform vec3 u_sun_color;
 uniform vec3 u_ambient;
 uniform vec3 u_fog_color;
 uniform vec2 u_fog;
+uniform vec3 u_cam_pos;
 void main() {
     vec3 col;
     if (dot(v_norm, v_norm) < 0.05) {
@@ -205,6 +208,7 @@ pub struct Renderer {
     u_fog_color: i32,
     u_fog: i32,
     u_cam_pos: i32,
+    u_offset: i32,
     u_screen: i32,
     dyn_vbo: u32,
     ui_vbo: u32,
@@ -215,6 +219,8 @@ pub struct Renderer {
     alpha: Vec<WorldVertex>,
     distant: Vec<WorldVertex>,
     ui_batch: UiBatch,
+    sky_sphere: Vec<WorldVertex>,
+    sky_key: i64,
 }
 
 impl Renderer {
@@ -246,6 +252,7 @@ impl Renderer {
                 u_fog_color: glGetUniformLocation(world_prog, cstr("u_fog_color\0")),
                 u_fog: glGetUniformLocation(world_prog, cstr("u_fog\0")),
                 u_cam_pos: glGetUniformLocation(world_prog, cstr("u_cam_pos\0")),
+                u_offset: glGetUniformLocation(world_prog, cstr("u_offset\0")),
                 u_screen: glGetUniformLocation(ui_prog, cstr("u_screen\0")),
                 dyn_vbo,
                 ui_vbo,
@@ -256,6 +263,8 @@ impl Renderer {
                 alpha: Vec::with_capacity(8_000),
                 distant: Vec::with_capacity(8_000),
                 ui_batch: UiBatch::new(),
+                sky_sphere: Vec::with_capacity(4096),
+                sky_key: -1,
             })
         }
     }
@@ -359,6 +368,17 @@ impl Renderer {
         }
     }
 
+    fn ensure_sky_sphere(&mut self, g: &Game) {
+        // Cache the sky sphere mesh; only rebuild when the sky colours or time change.
+        let key = ((g.time_of_day * 1000.0) as i64) * 1000 + (g.time * 2.0) as i64;
+        if self.sky_key == key && !self.sky_sphere.is_empty() {
+            return;
+        }
+        self.sky_sphere.clear();
+        build_sky_sphere(&mut self.sky_sphere, g);
+        self.sky_key = key;
+    }
+
     pub fn render(&mut self, g: &Game, w: i32, h: i32) {
         if w <= 1 || h <= 1 {
             return;
@@ -397,25 +417,25 @@ impl Renderer {
             let fm = g.fog_mul();
             glUniform2f(self.u_fog, 120.0 * fm, 270.0 * fm);
             glUniform3f(self.u_cam_pos, g.cam_pos.x, g.cam_pos.y, g.cam_pos.z);
+            glUniform3f(self.u_offset, 0.0, 0.0, 0.0);
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
             glDepthMask(1);
             glDisable(GL_BLEND);
 
             // ---- sky sphere (3D dome, baked colours, drawn behind everything) ----
-            {
-                let mut sky_verts: Vec<WorldVertex> = Vec::with_capacity(4096);
-                build_sky_sphere(&mut sky_verts, g);
-                if !sky_verts.is_empty() {
-                    glDisable(GL_DEPTH_TEST);
-                    glDepthMask(0);
-                    glBindBuffer(GL_ARRAY_BUFFER, self.dyn_vbo);
-                    glBufferData(GL_ARRAY_BUFFER, sky_verts.len() as isize * vt_size, sky_verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
-                    self.set_world_attribs();
-                    glDrawArrays(GL_TRIANGLES, 0, sky_verts.len() as i32);
-                    glEnable(GL_DEPTH_TEST);
-                    glDepthMask(1);
-                }
+            self.ensure_sky_sphere(g);
+            if !self.sky_sphere.is_empty() {
+                glUniform3f(self.u_offset, g.cam_pos.x, g.cam_pos.y, g.cam_pos.z);
+                glDisable(GL_DEPTH_TEST);
+                glDepthMask(0);
+                glBindBuffer(GL_ARRAY_BUFFER, self.dyn_vbo);
+                glBufferData(GL_ARRAY_BUFFER, self.sky_sphere.len() as isize * vt_size, self.sky_sphere.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+                self.set_world_attribs();
+                glDrawArrays(GL_TRIANGLES, 0, self.sky_sphere.len() as i32);
+                glEnable(GL_DEPTH_TEST);
+                glDepthMask(1);
+                glUniform3f(self.u_offset, 0.0, 0.0, 0.0);
             }
 
             // ---- static chunks ----
@@ -1478,7 +1498,7 @@ fn build_leviathan(mb: &mut MeshBuilder, c: &colossi::Colossus, time: f32) {
 fn build_sky_sphere(out: &mut Vec<WorldVertex>, g: &Game) {
     // A large inverted sphere centred on the camera, vertex-coloured like the HTML sky dome.
     let pal = &g.sky;
-    let center = g.cam_pos;
+    let center = V3::ZERO;
     let radius = 420.0f32;
     let segs_lon = 32;
     let segs_lat = 16;
