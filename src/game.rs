@@ -1228,6 +1228,10 @@ impl Game {
             Btn::Resume => self.resume(),
             Btn::Save => self.save_now(true),
             Btn::Time => self.cycle_time(),
+            Btn::Sound => {
+                self.sound_on = !self.sound_on;
+                self.toast(if self.sound_on { "SOUND ON" } else { "SOUND OFF" });
+            }
             Btn::Quit => {
                 self.save_now(false);
                 self.load_pending();

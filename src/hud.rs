@@ -265,6 +265,11 @@ fn draw_pause(g: &Game, ui: &mut UiBatch) {
                 let label = format!("TIME: {}", game::time_label(g.time_of_day));
                 ui.text_centered(hit.cx(), hit.cy() - 5.0 * s, 9.2 * s, GOLD, &label);
             }
+            Btn::Sound => {
+                ui.glass_button(hit, r, false);
+                let label = if g.sound_on { "SOUND: ON" } else { "SOUND: OFF" };
+                ui.text_centered(hit.cx(), hit.cy() - 5.0 * s, 10.0 * s, TX, label);
+            }
             Btn::Quit => {
                 ui.glass_button(hit, r, false);
                 ui.text_centered(hit.cx(), hit.cy() - 5.0 * s, 10.0 * s, TX, "SAVE AND QUIT TO TITLE");

@@ -31,6 +31,7 @@ pub enum Btn {
     Save,
     Quit,
     Time,
+    Sound,
     Attack,
     Jump,
     Dodge,
@@ -190,6 +191,8 @@ pub fn pause_buttons(w: f32, h: f32) -> Vec<Hit> {
     let half = (pw - gap) * 0.5;
     v.push(Hit { btn: Btn::Save, x: px, y, w: half, h: 40.0 * s });
     v.push(Hit { btn: Btn::Time, x: px + half + gap, y, w: half, h: 40.0 * s });
+    y += 40.0 * s + gap;
+    v.push(Hit { btn: Btn::Sound, x: px, y, w: pw, h: 40.0 * s });
     y += 40.0 * s + gap;
     v.push(Hit { btn: Btn::Quit, x: px, y, w: pw, h: 40.0 * s });
     v
