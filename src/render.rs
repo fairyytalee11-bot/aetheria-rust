@@ -664,23 +664,33 @@ fn build_player(out: &mut Vec<WorldVertex>, p: &Player, _time: f32) {
         leg_l = -0.5;
         leg_r = 0.55;
     }
-    let tunic = rgba(0x2D6E94, 1.0);
-    let tunic_dark = rgba(0x1E4A68, 1.0);
-    let pants = rgba(0x222A42, 1.0);
-    let skin = rgba(0xE9B88E, 1.0);
-    let boot = rgba(0x4A3223, 1.0);
-    let cape = rgba(0xA5262C, 1.0);
-    let gold = rgba(0xE8B450, 1.0);
-    let hair = rgba(0x2E1E16, 1.0);
+    // Colors aligned with orig.html buildPlayer (shirt #2a3f8a, shirt2 #3d58b4, shirt3 #e8c040,
+    // pants #2a2a3a, boots #4a2e1c, metal #c8d0dc, skin #e6bf9a, hair #3a2416, cape #a8201a).
+    let tunic = rgba(0x2A3F8A, 1.0);
+    let tunic_dark = rgba(0x3D58B4, 1.0);
+    let pants = rgba(0x2A2A3A, 1.0);
+    let skin = rgba(0xE6BF9A, 1.0);
+    let boot = rgba(0x4A2E1C, 1.0);
+    let cape = rgba(0xA8201A, 1.0);
+    let gold = rgba(0xE8C040, 1.0);
+    let hair = rgba(0x3A2416, 1.0);
+    let metal = rgba(0xC8D0DC, 1.0);
 
     let off = |b: V3, rr: f32, uu: f32, ff: f32| b + r * rr + u * uu + f * ff;
     // cape swings back a little while moving
     let cape_c = off(base, 0.0, 1.12 + bob * 0.5, -0.21) - f * (lean * 0.35);
     let cape_ay = u * 0.36 + f * (0.10 + 0.22 * move_f + if p.fly { 0.35 } else { 0.0 }) * (-1.0);
     mb.box_axes(cape_c, r * 0.29, cape_ay, f * 0.035, cape);
+    // scarf (gold) wrapped at the neck
+    mb.box_axes(off(base, 0.0, 1.52 + bob, 0.10 + lean * 0.15), r * 0.23, u * 0.06, f * 0.18, gold);
     // torso and belt
     let torso_c = off(base, 0.0, 1.22 + bob, lean * 0.30);
     mb.box_axes(torso_c, r * 0.29, u * 0.34, f * 0.165, tunic);
+    // armor plate over chest
+    mb.box_axes(off(base, 0.0, 1.24 + bob, 0.185 + lean * 0.30), r * 0.24, u * 0.26, f * 0.04, metal);
+    // shoulder pauldrons
+    mb.ellipsoid(off(base, -0.30, 1.50 + bob, 0.06), V3::new(0.09, 0.07, 0.10), 6, 4, metal, 0.0);
+    mb.ellipsoid(off(base, 0.30, 1.50 + bob, 0.06), V3::new(0.09, 0.07, 0.10), 6, 4, metal, 0.0);
     mb.box_axes(off(base, 0.0, 0.93 + bob, lean * 0.22), r * 0.305, u * 0.055, f * 0.18, gold);
     mb.box_axes(off(base, 0.0, 1.30 + bob, 0.172 + lean * 0.3), r * 0.075, u * 0.10, f * 0.02, gold);
     // legs and boots
@@ -692,6 +702,9 @@ fn build_player(out: &mut Vec<WorldVertex>, p: &Player, _time: f32) {
     let (jl, hand_l) = limb(&mut mb, base, r, u, f, -0.36, 1.47 + bob, arm_l, 0.10, 0.33, 0.11, tunic_dark);
     let (jr, hand_r) = limb(&mut mb, base, r, u, f, 0.36, 1.47 + bob, arm_r, 0.10, 0.33, 0.11, tunic_dark);
     let _ = (jl, jr);
+    // gauntlets on forearms (metal band at wrist)
+    mb.box_axes(hand_l + u * 0.05, r * 0.10, u * 0.09, f * 0.10, metal);
+    mb.box_axes(hand_r + u * 0.05, r * 0.10, u * 0.09, f * 0.10, metal);
     mb.ellipsoid(hand_l, V3::splat(0.085), 5, 3, skin, 0.0);
     mb.ellipsoid(hand_r, V3::splat(0.085), 5, 3, skin, 0.0);
     // head, hair and circlet
