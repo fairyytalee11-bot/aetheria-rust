@@ -1232,9 +1232,11 @@ impl Game {
         }
         if p.fly {
             p.vel.y = 8.5;
+            if self.sound_on { crate::audio::play(crate::audio::Sound::Jump); }
         } else if p.on_ground {
             p.vel.y = 9.2;
             p.on_ground = false;
+            if self.sound_on { crate::audio::play(crate::audio::Sound::Jump); }
         }
     }
 
@@ -1539,6 +1541,7 @@ impl Game {
                 self.shake = self.shake.max(0.2);
                 self.banner("TELEPORTED", format!("{} TO DAWNREST", name.to_uppercase()));
                 self.toast("TELEPORTED TO DAWNREST");
+                if self.sound_on { crate::audio::play(crate::audio::Sound::Teleport); }
             }
         }
     }
@@ -1728,6 +1731,7 @@ impl Game {
         self.player.sk_cd_max[slot] = s.cd;
         self.player.skill_cd = s.cd;
         self.player.skill_cd_max = s.cd;
+        if self.sound_on { crate::audio::play(crate::audio::Sound::Shoot); }
         self.fire_skill(el, si, 0);
     }
 
@@ -1992,6 +1996,7 @@ impl Game {
         self.player.last_hurt_t = self.time;
         self.shake = self.shake.max(0.38);
         self.flash([1.0, 0.12, 0.08], 0.40, 0.4);
+        if self.sound_on { crate::audio::play(crate::audio::Sound::Hit); }
         if let Some(f) = from {
             let dx = self.player.pos.x - f.x;
             let dz = self.player.pos.z - f.y;
@@ -2010,6 +2015,7 @@ impl Game {
             self.player.hp = 0.0;
             self.player.dead_t = 1.8;
             self.player.deaths += 1;
+            if self.sound_on { crate::audio::play(crate::audio::Sound::Death); }
             self.player.attack = None;
             self.player.fly = false;
             self.player.vel = V3::ZERO;
@@ -2920,10 +2926,12 @@ impl Game {
                         let g = 5 + self.rng.range(0.0, 10.0 + self.player.lvl as f32) as i32;
                         self.player.gold += g;
                         self.floater(pp + V3::new(0.0, 2.3, 0.0), format!("+{} GOLD", g), [1.0, 0.84, 0.34, 1.0], false);
+                        if self.sound_on { crate::audio::play(crate::audio::Sound::Coin); }
                     }
                     1 => {
                         self.player.pots += 1;
                         self.toast("FOUND A POTION");
+                        if self.sound_on { crate::audio::play(crate::audio::Sound::Pickup); }
                     }
                     _ => {
                         let max_mp = mp_max(self.player.lvl);

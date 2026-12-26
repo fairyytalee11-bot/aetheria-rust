@@ -634,6 +634,7 @@ pub unsafe extern "C" fn ANativeActivity_onCreate(activity: *mut ANativeActivity
             .map(|s| PathBuf::from(s).join("aetheria_save.txt"))
     };
     let game = Game::new(save_path);
+    crate::audio::init();
     let core = Core {
         activity,
         window: ptr::null_mut(),

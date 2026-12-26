@@ -2,6 +2,7 @@
 
 pub mod colossi;
 pub mod font;
+pub mod audio;
 pub mod game;
 pub mod hud;
 pub mod math;
