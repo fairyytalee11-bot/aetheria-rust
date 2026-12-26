@@ -218,7 +218,7 @@ fn draw_pause(g: &Game, ui: &mut UiBatch) {
     let help_x = px + 16.0 * s;
     let help_y = last_bottom + 16.0 * s;
     ui.text(help_x, help_y, 8.2 * s, AUGHT, "HOW TO PLAY");
-    let help = "MOVE: LEFT JOYSTICK.  LOOK: DRAG THE SCENE.\nATTACK: TAP OR HOLD FOR A FOUR-HIT COMBO.\nJUMP: ALSO RISES WHILE FLYING.\nDODGE: QUICK DASH WITH BRIEF PROTECTION.\nSKILL: CAST YOUR ELEMENT. AT LEVEL 8, 70 MP TURNS IT INTO A SUPER.\nFLY: TOGGLE FLIGHT. LOOK UP OR DOWN TO CLIMB OR DIVE.\nSPRINT: TOGGLE FAST MOVEMENT.\nELEMENT: TAP TO SWITCH FIRE, EARTH, FROST, STORM AND STRENGTH.\nPOTION: TAP THE POTION CHIP IN THE TOP-LEFT PANEL.\nWAYSTONES: STAND NEAR A BEACON AND TAP THE PROMPT TO REST AND SAVE.\nELDER MAREN: TALK AT DAWNREST FOR THE QUEST.";
+    let help = "MOVE: LEFT JOYSTICK.  LOOK: DRAG THE SCENE.\nATTACK: TAP OR HOLD FOR A FOUR-HIT COMBO.\nJUMP: ALSO RISES WHILE FLYING.\nDODGE: QUICK DASH WITH BRIEF PROTECTION.\nSKILL: TAP TO CAST THE SELECTED SKILL. HOLD TO CHARGE METEOR, BOULDER, GLACIER ORB AND THUNDER SPHERE, THEN RELEASE.\nNEXT SKILL: TAP TO CYCLE THE SKILLS OF YOUR ELEMENT.\nEACH SKILL HAS ITS OWN COOLDOWN. SUPER SKILLS UNLOCK AT LEVEL 8 AND COST 70 MP.\nFLY: TOGGLE FLIGHT. LOOK UP OR DOWN TO CLIMB OR DIVE.\nSPRINT: TOGGLE FAST MOVEMENT.\nELEMENT: TAP TO SWITCH FIRE, EARTH, FROST, STORM AND STRENGTH.\nPOTION: TAP THE POTION CHIP IN THE TOP-LEFT PANEL.\nWAYSTONES: STAND NEAR A BEACON AND TAP THE PROMPT TO REST AND SAVE.\nELDER MAREN: TALK AT DAWNREST FOR THE QUEST.";
     let bottom = ui.wrapped(help_x, help_y + 12.0 * s, 7.9 * s, white_a(0.84), help, pw - 32.0 * s, 11.0 * s);
     if bottom < h - 16.0 * s {
         ui.text_centered(w * 0.5, h - 22.0 * s, 7.2 * s, white_a(0.45), "GAME PAUSED");
@@ -338,7 +338,6 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
 
     // ---- action buttons ----
     let elem = game::ELEMENTS[p.el];
-    let super_ready = p.lvl >= 8 && p.mp >= 70.0;
     for hit in ui::game_buttons(w, h) {
         let r = hit.r();
         let cx = hit.cx();
@@ -376,24 +375,41 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
                 }
             }
             Btn::Skill => {
-                let inc = super_ready;
-                let can = p.mp >= if inc { 70.0 } else { elem.mp } && p.skill_cd <= 0.0;
+                let sk = g.selected_skill();
+                let slot = g.selected_slot();
+                let cd = p.sk_cd[slot];
+                let cd_max = p.sk_cd_max[slot];
+                let locked = sk.super_skill && p.lvl < 8;
+                let can = p.mp >= sk.mp && cd <= 0.0 && !locked;
                 let alpha = if can { 1.0 } else { 0.55 };
                 let c = elem.color;
+                let charging = g.charge.filter(|(e, _, _)| *e == p.el);
                 ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.35), 28);
                 ui.circle(cx, cy, r, [c[0], c[1], c[2], 0.85 * alpha], 28);
-                ui.circle(cx, cy, r - 2.0 * s, if inc { rgba(0x4E2E18, 0.85) } else { rgba(0x101A30, 0.80) }, 28);
-                ui.text_centered(cx, cy - 14.0 * s, 8.6 * s, [c[0] * 0.75 + 0.25, c[1] * 0.75 + 0.25, c[2] * 0.75 + 0.25, alpha], elem.name);
-                let bottom = if inc { "SUPER" } else { "SKILL" };
-                ui.text_centered(cx, cy - 2.0 * s, 9.4 * s, if inc { [1.0, 0.9, 0.6, 1.0] } else { white_a(alpha) }, bottom);
-                let tiny = if inc { "70 MP".to_string() } else { format!("{} MP", elem.mp as i32) };
-                ui.text_centered(cx, cy + 10.0 * s, 6.6 * s, MUTED, &tiny);
-                if p.skill_cd > 0.0 {
-                    let frac = (p.skill_cd / p.skill_cd_max.max(0.1)).clamp(0.0, 1.0);
+                ui.circle(cx, cy, r - 2.0 * s, if sk.super_skill { rgba(0x4E2E18, 0.85) } else { rgba(0x101A30, 0.80) }, 28);
+                let tiny = if locked { "LOCKED".to_string() } else { format!("{} MP", sk.mp as i32) };
+                let bottom = if locked { "LV 8" } else if sk.super_skill { "SUPER" } else { "SKILL" };
+                ui.text_centered(cx, cy - 16.0 * s, 6.0 * s, [c[0] * 0.75 + 0.25, c[1] * 0.75 + 0.25, c[2] * 0.75 + 0.25, alpha], sk.name);
+                ui.text_centered(cx, cy - 4.0 * s, 9.0 * s, if sk.super_skill { [1.0, 0.9, 0.6, 1.0] } else { white_a(alpha) }, bottom);
+                ui.text_centered(cx, cy + 8.0 * s, 6.4 * s, MUTED, &tiny);
+                if let Some((_, _, t)) = charging {
+                    let frac = (t / 1.15).clamp(0.0, 1.0);
+                    ui.arc(cx, cy, r - 1.0 * s, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac, 3.2 * s, [1.0, 0.95, 0.72, 0.95], 30);
+                    ui.text_centered(cx, cy + 18.5 * s, 6.0 * s, GOLD, "RELEASE");
+                } else if cd > 0.0 {
+                    let frac = (cd / cd_max.max(0.1)).clamp(0.0, 1.0);
                     ui.arc(cx, cy, r - 2.2 * s, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac, 3.0 * s, rgba(0xFFFFFF, 0.75), 30);
                     ui.circle(cx, cy, r - 4.0 * s, rgba(0x050912, 0.50), 26);
-                    ui.text_centered(cx, cy - 5.0 * s, 11.5 * s, TX, &format!("{:.1}", p.skill_cd));
+                    ui.text_centered(cx, cy - 5.0 * s, 11.5 * s, TX, &format!("{:.1}", cd));
                 }
+            }
+            Btn::SkillCycle => {
+                let c = elem.color;
+                ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.35), 24);
+                ui.circle(cx, cy, r, [c[0], c[1], c[2], 0.88], 24);
+                ui.circle(cx, cy, r - 2.0 * s, rgba(0x101A30, 0.80), 24);
+                ui.text_centered(cx, cy - 11.0 * s, 7.6 * s, [c[0] * 0.75 + 0.25, c[1] * 0.75 + 0.25, c[2] * 0.75 + 0.25, 1.0], elem.name);
+                ui.text_centered(cx, cy + 2.0 * s, 6.4 * s, MUTED, "NEXT SKILL");
             }
             Btn::Fly => {
                 circle_button(ui, &hit, s, if p.fly { rgba(0xFFD98A, 0.88) } else { rgba(0x121C34, 0.72) }, if p.fly { DARK } else { TX });
@@ -604,6 +620,7 @@ fn draw_minimap(g: &Game, ui: &mut UiBatch) {
         if inside {
             let rr = match e.kind {
                 game::EKind::Brute => 3.0 * s,
+                game::EKind::Shaman => 2.7 * s,
                 game::EKind::Wisp => 2.2 * s,
                 game::EKind::Raider => 2.5 * s,
             };

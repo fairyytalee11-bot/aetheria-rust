@@ -45,8 +45,11 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
   Dawnrest is at the same place. Other settlements, waystones, camps and ruins are generated.
 - Dawnrest village with Elder Maren, a five-kill Gloomtusk quest and a reward.
 - Third-person movement, camera drag, sprint, jump, dodge, melee combo, flight and magic.
-- Five elements: Fire, Earth, Frost, Storm and Strength. Each has its own skill and cooldown.
-- Open-world enemies (raiders, brutes and wisps), loot, potions, gold, experience, levels 1-40 and ranks E-S.
+- Five elements with the HTML skill registry: 16 skills, per-skill cooldowns, hold-to-charge basic skills and
+  level-8 super skills at 70 MP. Tap NEXT SKILL to cycle the skills of the current element.
+- HTML goblin camps: 4 to 6 goblins per camp (Goblin Scout 48 HP, Goblin Brute 150 HP, Goblin Shaman 62 HP
+  with ranged bolts), 90 second respawn. Wild scouts, brutes, shamans and gloom wisps also roam the world.
+- Loot, potions, gold, experience, levels 1-40 and ranks E-S.
 - Waystones that heal and save. The game saves when you rest, use Save Game, or leave the app.
 - Day and night sky, fog, water, animated trees, grass and sky islands.
 - A touch HUD: stats, potions, minimap, quest line, toasts, banners, pause menu, dialogue card and title screen.
@@ -61,7 +64,8 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 | Attack | Tap or hold ATTACK for a four-hit combo |
 | Jump | JUMP (also rises while flying) |
 | Dodge | DODGE |
-| Skill | SKILL (spends mana, then a cooldown) |
+| Skill | SKILL casts the selected skill. Hold it to charge Meteor, Boulder, Glacier Orb or Thunder Sphere, then release |
+| Next skill | NEXT SKILL cycles the skills of the current element |
 | Fly | FLY toggles flight. Look up or down and push the joystick to climb or dive |
 | Sprint | SPRINT toggles fast movement |
 | Element | ELEMENT cycles the five elements |
@@ -72,17 +76,18 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 ## What is not included
 
 - **No audio.** The original music and sound effects are not ported.
-- **Not a line-for-line port.** `orig.html` is about 660 KB of Three.js code with many bespoke assets and scenes.
-  The Rust version rebuilds the core open-world loop with its own low-poly models and handwritten UI.
-  Exact models, animations, effects, enemy rosters, text and quest chains from the web version are not all present.
+- **Not a complete port yet.** `orig.html` is about 660 KB of Three.js code with many bespoke assets and scenes.
+  The Rust version now uses the HTML element/skill registry and the HTML goblin camp rules, but the 44 mob species,
+  bosses and colossi, the World Tree and dungeon system, the title-screen world setup options, JSON v2 save files
+  and the HTML models, animations and effects are not all ported. The save file is still the Rust text format.
 - Only touch is supported. There is no keyboard, gamepad or mouse mapping.
 - The only settings are in the pause menu (save, time of day, quit).
 
 ## How it was checked
 
-- `cargo test --test gameplay` passes 5 host tests: world mesh validity; title, new world, joystick, jump and
+- `cargo test --test gameplay` passes 7 host tests: world mesh validity; title, new world, joystick, jump and
   flight; dialogue, quest accept, reward, waystone rest, save file round trip, pause and quit; combat, element
-  switch, skill and potion; and death returning to the waypoint.
+  switch, skill and potion; death returning to the waypoint; charge and super skills; and goblin camp crews.
 - `./build-android.sh` compiles both ABIs and produces a signed APK. `apksigner verify` reports valid v2 and v3
   signatures. `zipalign -c -P 16` passes. `aapt2 dump badging` shows the expected package, label, icon,
   SDK levels, GLES 2.0 feature and both native ABIs.

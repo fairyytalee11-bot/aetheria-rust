@@ -296,3 +296,49 @@ fn death_returns_to_waypoint() {
     let d = ((g.player.pos.x - spawn.x).powi(2) + (g.player.pos.z - spawn.z).powi(2)).sqrt();
     assert!(d < 3.0, "respawn not at waypoint (distance {d:.2})");
 }
+
+#[test]
+fn html_skills_charge_and_super() {
+    let mut g = new_world(3);
+    g.player.lvl = 10;
+    g.player.mp = mp_max(10);
+    // Fire / Inferno Meteor: hold to charge, release to spend mana and start cooldown.
+    let (x, y) = btn_pos(&g, Btn::Skill);
+    g.pointer_down(7, x, y);
+    step(&mut g, 0.9);
+    assert!(g.player.mp > mp_max(10) - 2.0, "mana must be spent on release");
+    g.pointer_up(7);
+    step(&mut g, 0.5);
+    assert!(g.player.mp < mp_max(10) - 10.0, "charged meteor should cost more than 8 MP");
+    assert!(g.player.sk_cd[0] > 0.0, "meteor cooldown did not start");
+    // Cycle to the third fire skill: Meteor Apocalypse (super, 70 MP, level 8).
+    tap(&mut g, Btn::SkillCycle);
+    tap(&mut g, Btn::SkillCycle);
+    g.player.mp = mp_max(10);
+    let before = g.player.mp;
+    tap(&mut g, Btn::Skill);
+    assert!((before - g.player.mp - 70.0).abs() < 0.6, "super should cost 70 MP, spent {}", before - g.player.mp);
+    assert!(g.player.sk_cd[2] > 0.0, "super cooldown did not start");
+    assert!(!g.booms.is_empty(), "super queued no explosions");
+    step(&mut g, 2.5);
+    assert!(g.booms.is_empty(), "queued explosions did not resolve");
+}
+
+#[test]
+fn goblin_camps_spawn_scout_brute_and_shaman() {
+    let mut g = new_world(3);
+    let camp = world::site_by_name("Gloomtusk Camp").expect("camp site");
+    let x = camp.pad_x + 6.0;
+    let z = camp.pad_z;
+    g.player.pos = V3::new(x, world::floor_at(x, z) + 0.05, z);
+    g.update(1.0 / 60.0);
+    let key = ((camp.x.round() as i32) * 2 + 1, (camp.z.round() as i32) * 2 + 1);
+    let crew: Vec<_> = g.enemies.iter().filter(|e| e.key == key && e.alive).collect();
+    assert!((4..=6).contains(&crew.len()), "camp crew size {}", crew.len());
+    assert!(crew.iter().any(|e| e.kind == EKind::Brute), "no brute");
+    assert!(crew.iter().any(|e| e.kind == EKind::Shaman), "no shaman");
+    assert!(crew.iter().any(|e| e.kind == EKind::Raider), "no scout");
+    assert!((crew.iter().find(|e| e.kind == EKind::Brute).unwrap().max_hp - 150.0).abs() < 0.1);
+    assert!((crew.iter().find(|e| e.kind == EKind::Shaman).unwrap().max_hp - 62.0).abs() < 0.1);
+    assert!((crew.iter().find(|e| e.kind == EKind::Raider).unwrap().max_hp - 48.0).abs() < 0.1);
+}

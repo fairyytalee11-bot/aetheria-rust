@@ -34,7 +34,7 @@ What the workflow does:
 ### Make a new release from GitHub Actions
 
 1. Open **Actions -> Build Android APK -> Run workflow**.
-2. Set `release_tag` to a new tag, for example `v1.0.1`.
+2. Set `release_tag` to a new tag, for example `v1.0.2`.
 3. Click **Run workflow**. When the run finishes, the release and APK asset appear on the Releases page.
 
 ## Option B - Build on Ubuntu 24.04 or Debian 12
@@ -139,7 +139,7 @@ unzip -l dist/Aetheria-rust.apk
 
 Expected results:
 
-- Package `com.aetheria.rust`, label `AETHERIA`, version 1.0.1.
+- Package `com.aetheria.rust`, label `AETHERIA`, version 1.0.2.
 - Minimum SDK 26 (Android 8.0), target SDK 35.
 - `native-code: 'arm64-v8a' 'x86_64'`.
 - `Verifies` and valid v2 and v3 signatures.

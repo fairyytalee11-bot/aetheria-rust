@@ -684,21 +684,23 @@ fn add_octahedron_glow(_mb: &mut MeshBuilder, _c: V3, _rx: f32, _ry: f32, _rz: f
 #[allow(dead_code)]
 fn _keep_imports(_: Screen) {}
 
-fn build_goblin(out: &mut Vec<WorldVertex>, pos: V3, yaw: f32, brute: bool, flash: f32, anim: f32, windup: f32) {
+fn build_goblin(out: &mut Vec<WorldVertex>, pos: V3, yaw: f32, kind: u8, flash: f32, anim: f32, windup: f32) {
     let mut mb = MeshBuilder::new();
     let base = V3::new(pos.x, pos.y, pos.z);
     let f = V3::new(yaw.sin(), 0.0, yaw.cos()).norm();
     let r = V3::new(yaw.cos(), 0.0, -yaw.sin());
     let u = V3::UP;
-    let s = if brute { 1.42 } else { 1.0 };
+    let brute = kind == 1;
+    let shaman = kind == 2;
+    let s = if brute { 1.42 } else if shaman { 0.92 } else { 1.0 };
     let phase = anim * 6.4;
     let swing = phase.sin() * 0.42;
     let mut arm_r = -swing + if windup > 0.0 { 2.35 } else { 0.15 };
     let arm_l = swing * 0.7 - 0.15;
     let leg_l = swing;
     let leg_r = -swing;
-    let dark_skin = if brute { rgba(0x5A6B4C, 1.0) } else { rgba(0x53643B, 1.0) };
-    let armor = if brute { rgba(0x2A3552, 1.0) } else { rgba(0x4A2436, 1.0) };
+    let dark_skin = if shaman { rgba(0x6E8B45, 1.0) } else if brute { rgba(0x5A6B4C, 1.0) } else { rgba(0x53643B, 1.0) };
+    let armor = if shaman { rgba(0x4A2A6A, 1.0) } else if brute { rgba(0x2A3552, 1.0) } else { rgba(0x4A2436, 1.0) };
     let leather = rgba(0x33231A, 1.0);
     let bone = rgba(0xD9CFA6, 1.0);
     let eye = [1.0, 0.36, 0.22, 1.0];
@@ -744,20 +746,31 @@ fn build_goblin(out: &mut Vec<WorldVertex>, pos: V3, yaw: f32, brute: bool, flas
     // glowing eyes
     mb.box_axes(off(-0.078, 1.65, 0.30), r * (0.028 * s), u * (0.024 * s), f * (0.02 * s), eye);
     mb.box_axes(off(0.078, 1.65, 0.30), r * (0.028 * s), u * (0.024 * s), f * (0.02 * s), eye);
-    // club or cleaver in the right hand
-    let club_dir = if windup > 0.0 {
-        (u * 0.85 - f * 0.35 + r * 0.25).norm()
+    if shaman {
+        // pointed purple hat
+        mb.cone(off(0.0, 1.84, 0.08), 0.25 * s, 0.52 * s, 7, rgba(0x6A2A8A, 1.0));
+    }
+    if shaman {
+        // gnarled staff with a purple orb
+        let top = hand_r + u * 1.35 * s + f * 0.10 * s;
+        mb.beam(hand_r - u * 0.55 * s, top, 0.042 * s, rgba(0x4A3524, 1.0));
+        mb.ellipsoid(top + u * 0.10 * s, V3::splat(0.13 * s), 6, 4, rgba(0x8E58D8, 1.0), 0.0);
     } else {
-        (u * 0.35 + f * 0.85 + r * 0.25).norm()
-    };
-    let c0 = hand_r - club_dir * (0.25 * s);
-    let c1 = hand_r + club_dir * (if brute { 1.05 } else { 0.85 } * s);
-    mb.beam(c0, c1, (if brute { 0.075 } else { 0.05 }) * s, leather);
-    if brute {
-        mb.ellipsoid(c1, V3::new(0.23 * s, 0.27 * s, 0.23 * s), 7, 4, rgba(0x57525C, 1.0), 0.0);
-        mb.beam(c1 - u * 0.16 * s, c1 + u * 0.16 * s, 0.05 * s, rgba(0x8E8896, 1.0));
-    } else {
-        mb.box_axes(c1, r * (0.18 * s), club_dir * (0.22 * s), club_dir.cross(r).norm() * (0.05 * s), rgba(0x8D8B92, 1.0));
+        // club or cleaver in the right hand
+        let club_dir = if windup > 0.0 {
+            (u * 0.85 - f * 0.35 + r * 0.25).norm()
+        } else {
+            (u * 0.35 + f * 0.85 + r * 0.25).norm()
+        };
+        let c0 = hand_r - club_dir * (0.25 * s);
+        let c1 = hand_r + club_dir * (if brute { 1.05 } else { 0.85 } * s);
+        mb.beam(c0, c1, (if brute { 0.075 } else { 0.05 }) * s, leather);
+        if brute {
+            mb.ellipsoid(c1, V3::new(0.23 * s, 0.27 * s, 0.23 * s), 7, 4, rgba(0x57525C, 1.0), 0.0);
+            mb.beam(c1 - u * 0.16 * s, c1 + u * 0.16 * s, 0.05 * s, rgba(0x8E8896, 1.0));
+        } else {
+            mb.box_axes(c1, r * (0.18 * s), club_dir * (0.22 * s), club_dir.cross(r).norm() * (0.05 * s), rgba(0x8D8B92, 1.0));
+        }
     }
     add_mb(out, mb);
 }
@@ -863,14 +876,16 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         }
         let flash = clamp(e.hurt_t / 0.24, 0.0, 1.0);
         match e.kind {
-            EKind::Raider => build_goblin(opaque, e.pos, e.yaw, false, flash, e.anim, e.windup),
-            EKind::Brute => build_goblin(opaque, e.pos, e.yaw, true, flash, e.anim, e.windup),
+            EKind::Raider => build_goblin(opaque, e.pos, e.yaw, 0, flash, e.anim, e.windup),
+            EKind::Brute => build_goblin(opaque, e.pos, e.yaw, 1, flash, e.anim, e.windup),
+            EKind::Shaman => build_goblin(opaque, e.pos, e.yaw, 2, flash, e.anim, e.windup),
             EKind::Wisp => build_wisp(opaque, e.pos, e.anim, flash, e.chasing),
         }
         let fl = world::floor_at(e.pos.x, e.pos.z);
         let (sx, sz) = match e.kind {
-            EKind::Brute => (0.95, 0.85),
-            _ => (0.55, 0.5),
+            EKind::Brute => (0.80, 0.75),
+            EKind::Shaman => (0.50, 0.46),
+            _ => (0.46, 0.42),
         };
         add_shadow(alpha, e.pos.x, e.pos.z, fl + 0.07, sx, sz, 0.30);
         if e.windup > 0.0 {

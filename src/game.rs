@@ -25,24 +25,67 @@ pub fn dmg_mul(lvl: i32) -> f32 {
 }
 
 #[derive(Clone, Copy)]
-pub struct Elem {
+pub struct Skill {
+    pub id: &'static str,
     pub name: &'static str,
-    pub color: [f32; 3],
-    pub skill: &'static str,
     pub mp: f32,
     pub cd: f32,
     pub dmg: f32,
     pub radius: f32,
     pub knock: f32,
+    pub charge: bool,
+    pub super_skill: bool,
+    pub slow: f32,
+    pub desc: &'static str,
 }
 
+#[derive(Clone, Copy)]
+pub struct Elem {
+    pub name: &'static str,
+    pub color: [f32; 3],
+    pub skills: &'static [Skill],
+}
+
+macro_rules! skill {
+    ($id:expr, $name:expr, $mp:expr, $cd:expr, $dmg:expr, $radius:expr, $knock:expr, $charge:expr, $superk:expr, $slow:expr, $desc:expr) => {
+        Skill { id: $id, name: $name, mp: $mp, cd: $cd, dmg: $dmg, radius: $radius, knock: $knock, charge: $charge, super_skill: $superk, slow: $slow, desc: $desc }
+    };
+}
+
+// The HTML ELEMENTS registry: 16 skills, per-skill cooldowns, hold-to-charge
+// basic skills and level-8 super skills at 70 MP.
 pub const ELEMENTS: [Elem; 5] = [
-    Elem { name: "FIRE", color: [1.0, 0.36, 0.14], skill: "FLAME NOVA", mp: 20.0, cd: 4.0, dmg: 36.0, radius: 6.5, knock: 9.0 },
-    Elem { name: "EARTH", color: [0.80, 0.62, 0.38], skill: "STONE SPIKES", mp: 22.0, cd: 4.8, dmg: 42.0, radius: 5.4, knock: 11.0 },
-    Elem { name: "FROST", color: [0.45, 0.82, 1.0], skill: "FROST NOVA", mp: 20.0, cd: 4.5, dmg: 25.0, radius: 7.5, knock: 4.0 },
-    Elem { name: "STORM", color: [0.70, 0.58, 1.0], skill: "THUNDER STRIKE", mp: 24.0, cd: 5.0, dmg: 50.0, radius: 4.8, knock: 7.0 },
-    Elem { name: "STRENGTH", color: [1.0, 0.72, 0.28], skill: "POWER SLAM", mp: 18.0, cd: 4.2, dmg: 40.0, radius: 5.8, knock: 16.0 },
+    Elem { name: "FIRE", color: [1.0, 0.36, 0.14], skills: &[
+        skill!("meteor", "INFERNO METEOR", 8.0, 1.2, 26.0, 4.0, 8.0, true, false, 0.0, "HOLD TO GROW A FIREBALL, RELEASE TO THROW. BLASTS A CRATER."),
+        skill!("nova", "FLAME NOVA", 20.0, 5.0, 30.0, 6.5, 9.0, false, false, 0.0, "A RING OF FIRE BURSTS OUT FROM YOU."),
+        skill!("apoc", "METEOR APOCALYPSE", 70.0, 30.0, 60.0, 6.5, 18.0, false, true, 0.0, "SUPER: CALL DOWN A STORM OF METEORS."),
+    ] },
+    Elem { name: "EARTH", color: [0.80, 0.62, 0.38], skills: &[
+        skill!("boulder", "TITAN BOULDER", 8.0, 1.5, 30.0, 4.2, 12.0, true, false, 0.0, "HOLD TO GROW A BOULDER, RELEASE TO HURL IT."),
+        skill!("spikes", "STONE SPIKES", 24.0, 5.0, 36.0, 5.5, 8.0, false, false, 0.0, "STONE SPIKES ERUPT AHEAD OF YOU."),
+        skill!("quake", "WORLD BREAKER", 70.0, 30.0, 64.0, 6.5, 18.0, false, true, 0.0, "SUPER: SPLIT THE GROUND IN A LINE OF QUAKES."),
+    ] },
+    Elem { name: "FROST", color: [0.45, 0.82, 1.0], skills: &[
+        skill!("glacier", "GLACIER ORB", 8.0, 1.3, 22.0, 4.2, 4.0, true, false, 3.0, "HOLD TO GROW AN ICE ORB, RELEASE TO THROW IT."),
+        skill!("frostnova", "FROST NOVA", 22.0, 6.0, 24.0, 7.5, 4.0, false, false, 5.0, "A FREEZING RING SLOWS EVERY FOE NEAR YOU."),
+        skill!("zero", "ABSOLUTE ZERO", 70.0, 30.0, 62.0, 6.5, 8.0, false, true, 6.0, "SUPER: FREEZE THE LAND AROUND YOU."),
+    ] },
+    Elem { name: "STORM", color: [0.70, 0.58, 1.0], skills: &[
+        skill!("thunder", "THUNDER SPHERE", 8.0, 1.3, 34.0, 4.0, 6.0, true, false, 0.0, "HOLD TO CHARGE A THUNDER SPHERE, RELEASE TO STRIKE."),
+        skill!("cyclone", "CYCLONE", 24.0, 6.0, 28.0, 6.5, 10.0, false, false, 0.0, "A WHIRLING CYCLONE TEARS AT NEARBY FOES."),
+        skill!("wrath", "HEAVEN'S WRATH", 70.0, 30.0, 66.0, 6.5, 14.0, false, true, 0.0, "SUPER: CALL LIGHTNING FROM THE SKY."),
+    ] },
+    Elem { name: "STRENGTH", color: [1.0, 0.72, 0.28], skills: &[
+        skill!("slam", "POWER SLAM", 18.0, 4.5, 34.0, 8.5, 14.0, false, false, 0.0, "SLAM THE GROUND AND KNOCK BACK ALL NEARBY FOES."),
+        skill!("charge", "TITAN CHARGE", 22.0, 6.0, 36.0, 3.8, 16.0, false, false, 0.0, "RUSH FORWARD AND TRAMPLE EVERYTHING IN YOUR PATH."),
+        skill!("skyfall", "SKYFALL FIST", 30.0, 9.0, 50.0, 7.5, 18.0, false, false, 0.0, "LEAP AND CRASH DOWN WITH A MASSIVE FIST."),
+        skill!("titan", "TITAN CATACLYSM", 70.0, 30.0, 68.0, 6.5, 20.0, false, true, 0.0, "SUPER: SHATTER THE EARTH AROUND YOU."),
+    ] },
 ];
+
+/// Global skill slots inside the 16-entry cooldown tables.
+pub const SKILL_OFF: [usize; 5] = [0, 3, 6, 9, 12];
+pub const SKILL_SLOTS: usize = 16;
 
 pub const ATTACK_NAMES: [&str; 4] = ["JAB", "HOOK", "FINISHER", "SPIN KICK"];
 // duration, hit time, damage, range, arc (radians), knockback
@@ -64,14 +107,16 @@ pub enum Screen {
 pub enum EKind {
     Raider,
     Brute,
+    Shaman,
     Wisp,
 }
 
 impl EKind {
     pub fn name(self) -> &'static str {
         match self {
-            EKind::Raider => "GLOOMTUSK RAIDER",
-            EKind::Brute => "GLOOMTUSK BRUTE",
+            EKind::Raider => "GOBLIN SCOUT",
+            EKind::Brute => "GOBLIN BRUTE",
+            EKind::Shaman => "GOBLIN SHAMAN",
             EKind::Wisp => "GLOOM WISP",
         }
     }
@@ -103,6 +148,9 @@ pub struct Player {
     pub kills: i32,
     pub deaths: i32,
     pub el: usize,
+    pub skill: usize,
+    pub sk_cd: [f32; SKILL_SLOTS],
+    pub sk_cd_max: [f32; SKILL_SLOTS],
     pub attack: Option<Attack>,
     pub combo: u8,
     pub combo_start: f32,
@@ -138,6 +186,9 @@ impl Default for Player {
             kills: 0,
             deaths: 0,
             el: 0,
+            skill: 0,
+            sk_cd: [0.0; SKILL_SLOTS],
+            sk_cd_max: [1.0; SKILL_SLOTS],
             attack: None,
             combo: 0,
             combo_start: 0.0,
@@ -187,6 +238,18 @@ pub struct Enemy {
     pub wander_t: f32,
     pub wander_ang: f32,
     pub wander_move: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Boom {
+    pub pos: V3,
+    pub t: f32,
+    pub radius: f32,
+    pub dmg: f32,
+    pub knock: f32,
+    pub slow: f32,
+    pub color: [f32; 4],
+    pub big: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -275,6 +338,7 @@ pub struct SaveData {
     pub hp: f32,
     pub mp: f32,
     pub el: usize,
+    pub skill: usize,
     pub x: f32,
     pub z: f32,
     pub yaw: f32,
@@ -328,6 +392,10 @@ pub struct Game {
     touches: Vec<Touch>,
     pub joy: V2,
     pub attack_hold: bool,
+    /// Active hold-to-charge skill: (element, skill index, held time).
+    pub charge: Option<(usize, usize, f32)>,
+    /// Delayed skill explosions (meteors, supers, skyfall).
+    pub booms: Vec<Boom>,
     pub cam_yaw: f32,
     pub cam_pitch: f32,
     pub cam_pos: V3,
@@ -392,6 +460,8 @@ impl Game {
             touches: Vec::new(),
             joy: V2::default(),
             attack_hold: false,
+            charge: None,
+            booms: Vec::new(),
             cam_yaw: 0.0,
             cam_pitch: 0.27,
             cam_pos: V3::new(30.0, 50.0, 40.0),
@@ -469,6 +539,8 @@ impl Game {
         self.last_region = None;
         self.joy = V2::default();
         self.attack_hold = false;
+        self.charge = None;
+        self.booms.clear();
         self.mini_timer = 0.0;
     }
 
@@ -515,6 +587,8 @@ impl Game {
         self.player.kills = s.kills.max(0);
         self.player.deaths = s.deaths.max(0);
         self.player.el = s.el.min(ELEMENTS.len() - 1);
+        let n_sk = ELEMENTS[self.player.el].skills.len();
+        self.player.skill = s.skill.min(n_sk.saturating_sub(1));
         self.player.hp = if s.hp.is_finite() { s.hp.clamp(1.0, hp_max(self.player.lvl)) } else { hp_max(self.player.lvl) };
         self.player.mp = if s.mp.is_finite() { s.mp.clamp(0.0, mp_max(self.player.lvl)) } else { mp_max(self.player.lvl) };
         let x = if s.x.is_finite() { s.x } else { self.spawn.x };
@@ -538,8 +612,8 @@ impl Game {
     pub fn save_string(&self) -> String {
         let p = &self.player;
         format!(
-            "v=1\nseed={}\nlvl={}\nxp={}\ngold={}\npots={}\nkills={}\ndeaths={}\nhp={:.2}\nmp={:.2}\nel={}\nx={:.2}\nz={:.2}\nyaw={:.3}\ncam_yaw={:.3}\ncam_pitch={:.3}\ntod={:.4}\nquest={}\nqkills={}\n",
-            self.seed_input, p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.el,
+            "v=1\nseed={}\nlvl={}\nxp={}\ngold={}\npots={}\nkills={}\ndeaths={}\nhp={:.2}\nmp={:.2}\nel={}\nskill={}\nx={:.2}\nz={:.2}\nyaw={:.3}\ncam_yaw={:.3}\ncam_pitch={:.3}\ntod={:.4}\nquest={}\nqkills={}\n",
+            self.seed_input, p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.el, p.skill,
             p.pos.x, p.pos.z, p.yaw, self.cam_yaw, self.cam_pitch, self.time_of_day, self.quest, self.quest_kills
         )
     }
@@ -650,6 +724,19 @@ impl Game {
         self.role_button(btn)
     }
 
+    /// Selected skill on the player's current element.
+    pub fn selected_skill(&self) -> Skill {
+        let e = ELEMENTS[self.player.el];
+        let si = self.player.skill.min(e.skills.len().saturating_sub(1));
+        e.skills[si]
+    }
+
+    pub fn selected_slot(&self) -> usize {
+        let e = ELEMENTS[self.player.el];
+        let si = self.player.skill.min(e.skills.len().saturating_sub(1));
+        SKILL_OFF[self.player.el] + si
+    }
+
     pub fn pointer_down(&mut self, id: i64, x: f32, y: f32) {
         if self.touches.iter().any(|t| t.id == id) {
             return;
@@ -718,7 +805,17 @@ impl Game {
                                 self.touches.push(Touch { id, role: TouchRole::Button(Btn::Dodge), lx: x, ly: y });
                             }
                             Btn::Skill => {
-                                self.cast_skill();
+                                self.press_skill();
+                                let role = if self.charge.is_some() { TouchRole::Button(Btn::Skill) } else { TouchRole::Held };
+                                self.touches.push(Touch { id, role, lx: x, ly: y });
+                            }
+                            Btn::SkillCycle => {
+                                if self.charge.is_none() {
+                                    let n = ELEMENTS[self.player.el].skills.len();
+                                    self.player.skill = (self.player.skill + 1) % n;
+                                    let sk = self.selected_skill();
+                                    self.toast(format!("SKILL: {} - {} MP", sk.name, sk.mp as i32));
+                                }
                                 self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
                             }
                             Btn::Fly => {
@@ -738,9 +835,12 @@ impl Game {
                                 self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
                             }
                             Btn::Element => {
+                                self.charge = None;
                                 self.player.el = (self.player.el + 1) % ELEMENTS.len();
+                                self.player.skill = 0;
                                 let e = ELEMENTS[self.player.el];
-                                self.toast(format!("{} - {} ({} MP)", e.name, e.skill, e.mp as i32));
+                                let s = e.skills[0];
+                                self.toast(format!("{} - {} ({} MP)", e.name, s.name, s.mp as i32));
                                 self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
                             }
                             _ => {}
@@ -821,17 +921,22 @@ impl Game {
 
     pub fn pointer_up(&mut self, id: i64) {
         let was_attack = self.touches.iter().any(|t| t.id == id && t.role == TouchRole::Button(Btn::Attack));
+        let was_skill = self.touches.iter().any(|t| t.id == id && t.role == TouchRole::Button(Btn::Skill));
         self.touches.retain(|t| t.id != id);
         if was_attack {
             self.attack_hold = self.touches.iter().any(|t| t.role == TouchRole::Button(Btn::Attack));
         }
+        if was_skill && self.charge.is_some() {
+            self.release_charge();
+        }
         self.update_joy();
     }
 
-    pub fn cancel_pointers(&mut self) {
+    pub     fn cancel_pointers(&mut self) {
         self.touches.clear();
         self.joy = V2::default();
         self.attack_hold = false;
+        self.charge = None;
     }
 
     /// Returns true when the app should close (back pressed on the title screen).
@@ -966,7 +1071,7 @@ impl Game {
     }
 
     fn try_start_attack(&mut self) {
-        if self.dialogue_open || self.player.dead_t > 0.0 || self.player.dodge_t > 0.0 || self.player.attack.is_some() {
+        if self.dialogue_open || self.player.dead_t > 0.0 || self.player.dodge_t > 0.0 || self.player.attack.is_some() || self.charge.is_some() {
             return;
         }
         if self.player.combo_start > self.time + 0.08 {
@@ -1082,7 +1187,7 @@ impl Game {
         let (pos, xp, seed, home_dist) = {
             let e = &mut self.enemies[idx];
             e.alive = false;
-            e.respawn = 42.0;
+            e.respawn = 90.0;
             e.chasing = false;
             e.windup = 0.0;
             e.knock = V2::default();
@@ -1243,103 +1348,273 @@ impl Game {
         self.toast("POTION USED");
     }
 
+    fn skill_ready(&mut self, el: usize, si: usize) -> bool {
+        let s = ELEMENTS[el].skills[si];
+        let slot = SKILL_OFF[el] + si;
+        if self.player.sk_cd[slot] > 0.0 {
+            self.toast(format!("{} COOLING DOWN", s.name));
+            return false;
+        }
+        if self.player.mp < s.mp {
+            self.toast("NOT ENOUGH MP");
+            return false;
+        }
+        if s.super_skill && self.player.lvl < 8 {
+            self.toast(format!("{} UNLOCKS AT LEVEL 8", s.name));
+            return false;
+        }
+        true
+    }
+
+    fn press_skill(&mut self) {
+        if self.dialogue_open || self.player.dead_t > 0.0 || self.charge.is_some() {
+            return;
+        }
+        let el = self.player.el;
+        let e = ELEMENTS[el];
+        let si = self.player.skill.min(e.skills.len().saturating_sub(1));
+        if !self.skill_ready(el, si) {
+            return;
+        }
+        if e.skills[si].charge {
+            self.charge = Some((el, si, 0.0));
+            let c = e.color;
+            self.burst(self.player.pos + V3::new(0.0, 0.3, 0.0), 6, [c[0], c[1], c[2], 0.7], 2.5, 0.45, 0.2, -1.0, 0.6);
+        } else {
+            self.cast_skill();
+        }
+    }
+
+    fn release_charge(&mut self) {
+        let Some((el, si, t)) = self.charge.take() else { return };
+        if self.dialogue_open || self.player.dead_t > 0.0 {
+            return;
+        }
+        let s = ELEMENTS[el].skills[si];
+        let lvl = (1 + (t / 0.42).floor() as i32).clamp(1, 3);
+        let cost = (s.mp * (1.0 + (lvl - 1) as f32 * 0.4)).round();
+        if self.player.mp < cost {
+            self.toast("NOT ENOUGH MP");
+            return;
+        }
+        let slot = SKILL_OFF[el] + si;
+        self.player.mp -= cost;
+        self.player.sk_cd[slot] = s.cd;
+        self.player.sk_cd_max[slot] = s.cd;
+        self.player.skill_cd = s.cd;
+        self.player.skill_cd_max = s.cd;
+        self.fire_skill(el, si, lvl);
+    }
+
+    /// Cast the selected non-charge skill immediately.
     fn cast_skill(&mut self) {
-        if self.dialogue_open || self.player.dead_t > 0.0 || self.player.skill_cd > 0.0 {
+        if self.dialogue_open || self.player.dead_t > 0.0 {
             return;
         }
-        let elem = ELEMENTS[self.player.el];
-        let charge_super = self.player.lvl >= 8 && self.player.mp >= 70.0;
-        let mut mp_cost = elem.mp;
-        let mut cd = elem.cd;
-        let mut dmg = elem.dmg;
-        let mut radius = elem.radius;
-        let mut knock = elem.knock;
-        if charge_super {
-            mp_cost = 70.0;
-            cd = 20.0;
-            dmg *= 2.1;
-            radius *= 1.65;
-            knock *= 1.6;
-        }
-        if self.player.mp < mp_cost {
-            self.toast(format!("NOT ENOUGH MANA FOR {}", elem.skill));
+        let el = self.player.el;
+        let e = ELEMENTS[el];
+        let si = self.player.skill.min(e.skills.len().saturating_sub(1));
+        let s = e.skills[si];
+        if !self.skill_ready(el, si) {
             return;
         }
-        self.player.mp -= mp_cost;
-        self.player.skill_cd = cd;
-        self.player.skill_cd_max = cd;
+        let slot = SKILL_OFF[el] + si;
+        self.player.mp -= s.mp;
+        self.player.sk_cd[slot] = s.cd;
+        self.player.sk_cd_max[slot] = s.cd;
+        self.player.skill_cd = s.cd;
+        self.player.skill_cd_max = s.cd;
+        self.fire_skill(el, si, 0);
+    }
+
+    fn queue_boom(&mut self, center: V2, delay: f32, radius: f32, dmg: f32, knock: f32, slow: f32, color: [f32; 4], big: f32) {
+        let gy = world::floor_at(center.x, center.y);
+        self.booms.push(Boom { pos: V3::new(center.x, gy + 0.18, center.y), t: delay, radius, dmg, knock, slow, color, big });
+    }
+
+    fn fire_skill(&mut self, el: usize, si: usize, lvl: i32) {
+        let e = ELEMENTS[el];
+        let s = e.skills[si];
+        let col = [e.color[0], e.color[1], e.color[2], 1.0];
         self.player.attack = None;
-        let mut center = V2::new(self.player.pos.x, self.player.pos.z);
-        match self.player.el {
-            1 => {
-                center.x += self.player.yaw.sin() * 3.2;
-                center.y += self.player.yaw.cos() * 3.2;
+        let pp = self.player.pos;
+        let fx = self.player.yaw.sin();
+        let fz = self.player.yaw.cos();
+        let ahead = |d: f32| V2::new(pp.x + fx * d, pp.z + fz * d);
+        let lv = lvl.max(1) as f32;
+        // Charge scale: each charge level adds 45% damage.
+        let cs = 1.0 + (lv - 1.0) * 0.45;
+        if s.super_skill {
+            self.cast_super(el, si, lvl.max(1));
+            return;
+        }
+        let target = self.nearest_xz(V2::new(pp.x, pp.z), 20.0);
+        match (el, si) {
+            (0, 0) => {
+                // Inferno Meteor: charged fireball lands ahead and blasts a crater.
+                let c = ahead(6.0 + 4.0 * lv);
+                self.queue_boom(c, 0.10, s.radius + lv * 1.3, s.dmg * cs, s.knock, 0.0, col, 1.0 + lv * 0.35);
+                self.ring(V3::new(c.x, world::floor_at(c.x, c.y) + 0.2, c.y), 0.3, s.radius + lv * 1.4, 0.45, col);
             }
-            3 => {
-                // Storm lands on the nearest foe within 20m, otherwise 9m ahead.
-                let mut best = 20.0f32;
-                let mut target = V2::new(self.player.pos.x + self.player.yaw.sin() * 9.0, self.player.pos.z + self.player.yaw.cos() * 9.0);
-                for e in &self.enemies {
-                    if e.alive {
-                        let d = e.pos.dist_xz(self.player.pos);
-                        if d < best {
-                            best = d;
-                            target = V2::new(e.pos.x, e.pos.z);
-                        }
-                    }
+            (1, 0) => {
+                // Titan Boulder: charged boulder hurled ahead.
+                let c = ahead(5.0 + 3.5 * lv);
+                self.queue_boom(c, 0.14, s.radius + lv * 1.1, s.dmg * cs, s.knock, 0.0, col, 1.1 + lv * 0.35);
+            }
+            (2, 0) => {
+                // Glacier Orb: charged ice orb that slows.
+                let c = ahead(4.0 + 3.0 * lv);
+                self.queue_boom(c, 0.10, s.radius + lv * 1.2, s.dmg * cs, s.knock, s.slow + lv, col, 0.9 + lv * 0.3);
+            }
+            (3, 0) => {
+                // Thunder Sphere: charged lightning ball at the nearest foe.
+                let c = target.unwrap_or_else(|| ahead(9.0));
+                self.queue_boom(c, 0.12, s.radius + lv * 1.0, s.dmg * cs, s.knock, 0.0, col, 1.0 + lv * 0.3);
+                self.lightning(c, 14);
+            }
+            (0, 1) => self.queue_boom(V2::new(pp.x, pp.z), 0.0, s.radius, s.dmg, s.knock, 0.0, col, 1.2),
+            (1, 1) => {
+                let c = ahead(3.2);
+                self.queue_boom(c, 0.06, s.radius, s.dmg, s.knock, 0.0, col, 1.2);
+            }
+            (2, 1) => self.queue_boom(V2::new(pp.x, pp.z), 0.0, s.radius, s.dmg, s.knock, s.slow, col, 1.2),
+            (3, 1) => {
+                let c = target.unwrap_or_else(|| ahead(9.0));
+                self.queue_boom(c, 0.08, s.radius, s.dmg, s.knock, 0.0, col, 1.3);
+            }
+            (4, 0) => self.queue_boom(V2::new(pp.x + fx * 0.8, pp.z + fz * 0.8), 0.0, s.radius, s.dmg, s.knock, 0.0, col, 1.5),
+            (4, 1) => {
+                // Titan Charge: rush ahead and trample foes along the path.
+                let c = [0.80, 0.62, 0.38, 1.0];
+                self.player.vel.x = fx * 30.0;
+                self.player.vel.z = fz * 30.0;
+                self.player.invuln = self.player.invuln.max(0.6);
+                for k in 0..3 {
+                    let off = 3.0 + k as f32 * 3.5;
+                    self.queue_boom(V2::new(pp.x + fx * off, pp.z + fz * off), k as f32 * 0.07, s.radius, s.dmg, s.knock, 0.0, c, 1.0);
                 }
-                center = target;
+                self.shake = self.shake.max(0.4);
+            }
+            (4, 2) => {
+                // Skyfall Fist: leap and crash down ahead.
+                if !self.player.fly {
+                    self.player.vel.y = 13.0;
+                    self.player.on_ground = false;
+                }
+                let c = ahead(3.5);
+                self.queue_boom(c, 0.42, s.radius, s.dmg, s.knock, 0.0, col, 2.0);
             }
             _ => {}
         }
-        let c = [elem.color[0], elem.color[1], elem.color[2], 1.0];
-        let mut hits = Vec::new();
+        self.shake = self.shake.max(0.22 + lv * 0.08);
+        self.flash(e.color, 0.10 + 0.04 * lv, 0.22);
+    }
+
+    fn cast_super(&mut self, el: usize, si: usize, lvl: i32) {
+        let e = ELEMENTS[el];
+        let s = e.skills[si];
+        let pp = self.player.pos;
+        let fx = self.cam_yaw.sin();
+        let fz = self.cam_yaw.cos();
+        self.player.yaw = self.cam_yaw;
+        self.player.attack = Some(Attack { kind: 10, t: 0.0, dur: 1.5, hit_t: 1e9, hit_done: true });
+        self.banner(s.name, "SUPER SKILL");
+        self.shake = self.shake.max(0.85);
+        self.flash(e.color, 0.28, 0.4);
+        let aim = self.nearest_xz(V2::new(pp.x, pp.z), 24.0).unwrap_or_else(|| V2::new(pp.x + fx * 14.0, pp.z + fz * 14.0));
+        let base_col = if el == 4 { [0.80, 0.62, 0.38, 1.0] } else { [e.color[0], e.color[1], e.color[2], 1.0] };
+        let lv = lvl.max(1) as f32;
+        for i in 0..7 {
+            let a = i as f32 / 6.0 * std::f32::consts::TAU;
+            let xz = if el == 1 {
+                V2::new(pp.x + fx * (14.0 + i as f32 * 9.0), pp.z + fz * (14.0 + i as f32 * 9.0))
+            } else if el == 2 || el == 4 {
+                V2::new(pp.x + a.cos() * 17.0, pp.z + a.sin() * 17.0)
+            } else {
+                V2::new(aim.x + (self.rng.f() - 0.5) * 24.0, aim.y + (self.rng.f() - 0.5) * 24.0)
+            };
+            let slow = if el == 2 { 6.0 } else { 0.0 };
+            self.queue_boom(xz, 0.35 + i as f32 * 0.16, s.radius + lv * 0.8, s.dmg + lvl as f32 * 12.0, s.knock, slow, base_col, 2.0);
+        }
+    }
+
+    fn nearest_xz(&self, from: V2, rng: f32) -> Option<V2> {
+        let mut best = rng;
+        let mut out = None;
+        for e in &self.enemies {
+            if e.alive {
+                let d = (e.pos.x - from.x).hypot(e.pos.z - from.y);
+                if d < best {
+                    best = d;
+                    out = Some(V2::new(e.pos.x, e.pos.z));
+                }
+            }
+        }
+        out
+    }
+
+    fn lightning(&mut self, center: V2, height: usize) {
+        let gy = world::floor_at(center.x, center.y) + 0.18;
+        for k in 0..height {
+            let y = k as f32 * 0.85;
+            let jitter = V3::new(((k * 37) % 7) as f32 * 0.11 - 0.33, 0.0, ((k * 53) % 5) as f32 * 0.14 - 0.28);
+            self.particles.push(Particle {
+                pos: V3::new(center.x, gy, center.y) + jitter + V3::new(0.0, y, 0.0),
+                vel: V3::new(0.0, 2.0, 0.0),
+                life: 0.55,
+                max_life: 0.55,
+                size: 0.42,
+                color: [0.92, 0.86, 1.0, 0.95],
+                gravity: 0.0,
+                drag: 0.0,
+            });
+        }
+    }
+
+    fn update_booms(&mut self, dt: f32) {
+        let mut due: Vec<Boom> = Vec::new();
+        let mut i = 0;
+        while i < self.booms.len() {
+            self.booms[i].t -= dt;
+            if self.booms[i].t <= 0.0 {
+                due.push(self.booms.remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        for b in due {
+            self.explode(b);
+        }
+    }
+
+    fn explode(&mut self, b: Boom) {
+        let mut hits: Vec<(usize, V2)> = Vec::new();
         for (i, e) in self.enemies.iter().enumerate() {
             if !e.alive {
                 continue;
             }
-            let dx = e.pos.x - center.x;
-            let dz = e.pos.z - center.y;
+            let dx = e.pos.x - b.pos.x;
+            let dz = e.pos.z - b.pos.z;
             let d = (dx * dx + dz * dz).sqrt();
-            if d <= radius + e.radius && (e.pos.y - self.player.pos.y).abs() < 9.0 {
+            if d <= b.radius + e.radius && (e.pos.y - b.pos.y).abs() < 12.0 {
                 let l = d.max(0.01);
                 hits.push((i, V2::new(dx / l, dz / l)));
             }
         }
+        let dmg = b.dmg * dmg_mul(self.player.lvl);
+        let heavy = 1.4 + b.big * 0.45;
         for (i, dir) in hits {
-            self.hit_enemy(i, dmg * dmg_mul(self.player.lvl), dir, knock, 1.6 + (charge_super as u8 as f32) * 0.8, c, false);
-            if i < self.enemies.len() && self.player.el == 2 {
-                self.enemies[i].slow_t = self.enemies[i].slow_t.max(4.5);
+            self.hit_enemy(i, dmg, dir, b.knock, heavy, b.color, b.big > 1.8);
+            if i < self.enemies.len() && b.slow > 0.0 {
+                self.enemies[i].slow_t = self.enemies[i].slow_t.max(b.slow);
             }
         }
-        let ground = world::floor_at(center.x, center.y);
-        let c3 = V3::new(center.x, ground + 0.18, center.y);
-        let life = if charge_super { 0.8 } else { 0.55 };
-        self.ring(c3, 0.6, radius, life, [c[0], c[1], c[2], 0.95]);
-        self.ring(c3 + V3::new(0.0, 0.12, 0.0), 0.2, radius * 0.72, life * 0.8, [1.0, 1.0, 1.0, 0.8]);
-        let count = if charge_super { 58 } else { 34 };
-        self.burst(c3 + V3::new(0.0, 0.5, 0.0), count, c, 5.5 + radius * 0.55, 0.95, 0.36 + radius * 0.025, 3.0, 2.0);
-        if self.player.el == 3 {
-            // A bright vertical lightning pillar.
-            for k in 0..22 {
-                let y = k as f32 * 0.85;
-                let jitter = V3::new(((k * 37) % 7) as f32 * 0.11 - 0.33, 0.0, ((k * 53) % 5) as f32 * 0.14 - 0.28);
-                self.particles.push(Particle {
-                    pos: c3 + jitter + V3::new(0.0, y, 0.0),
-                    vel: V3::new(0.0, 2.0, 0.0),
-                    life: 0.55,
-                    max_life: 0.55,
-                    size: 0.42,
-                    color: [0.92, 0.86, 1.0, 0.95],
-                    gravity: 0.0,
-                    drag: 0.0,
-                });
-            }
-        }
-        self.shake = self.shake.max(if charge_super { 0.75 } else { 0.42 });
-        self.flash(elem.color, if charge_super { 0.30 } else { 0.18 }, 0.32);
-        let label = if charge_super { format!("{} - SUPER!", elem.skill) } else { elem.skill.to_string() };
-        self.toast(label);
+        let c = b.color;
+        self.ring(b.pos, 0.5, b.radius, 0.42 + b.big * 0.08, [c[0], c[1], c[2], 0.95]);
+        self.ring(b.pos + V3::new(0.0, 0.10, 0.0), 0.2, b.radius * 0.72, 0.30 + b.big * 0.06, [1.0, 0.99, 0.82, 0.8]);
+        let count = ((18.0 + b.radius * 5.0) * (0.7 + b.big * 0.35)) as usize;
+        self.burst(b.pos + V3::new(0.0, 0.5, 0.0), count, [c[0], c[1], c[2], 0.9], 5.0 + b.radius * 0.6, 0.85, 0.3 + b.radius * 0.02, 7.0, 2.0);
+        self.shake = self.shake.max(0.25 + b.big * 0.18);
     }
 
     fn gain_xp(&mut self, n: i32) {
@@ -1468,11 +1743,16 @@ impl Game {
             self.time_of_day = (self.time_of_day + dt / 720.0).rem_euclid(1.0);
         }
         // Timers.
+        let slot = self.selected_slot();
         let p = &mut self.player;
         p.invuln = (p.invuln - dt).max(0.0);
         p.hurt_t = (p.hurt_t - dt).max(0.0);
         p.dodge_cd = (p.dodge_cd - dt).max(0.0);
-        p.skill_cd = (p.skill_cd - dt).max(0.0);
+        for c in p.sk_cd.iter_mut() {
+            *c = (*c - dt).max(0.0);
+        }
+        p.skill_cd = p.sk_cd[slot];
+        p.skill_cd_max = p.sk_cd_max[slot];
         p.potion_cd = (p.potion_cd - dt).max(0.0);
         p.anim_t += dt;
 
@@ -1495,6 +1775,7 @@ impl Game {
 
         self.update_player(dt);
         self.update_enemies(dt);
+        self.update_booms(dt);
         self.update_projectiles(dt);
         if !self.player.fly && self.player.dodge_t <= 0.0 && self.player.on_ground && self.player.hp < hp_max(self.player.lvl) && self.time - self.player.last_hurt_t > 4.0 {
             self.player.hp = (self.player.hp + dt * 1.3).min(hp_max(self.player.lvl));
@@ -1554,6 +1835,13 @@ impl Game {
     }
 
     fn update_player(&mut self, dt: f32) {
+        // Hold-to-charge skills grow while held and fire at maximum charge.
+        if let Some(c) = self.charge.as_mut() {
+            c.2 = (c.2 + dt).min(1.15);
+        }
+        if self.charge.map(|c| c.2 >= 1.15).unwrap_or(false) {
+            self.release_charge();
+        }
         let (w, h) = (self.w, self.h);
         let _ = (w, h);
         let p = &mut self.player;
@@ -1640,6 +1928,9 @@ impl Game {
             if p.attack.is_some() {
                 speed *= 0.32;
             }
+            if self.charge.is_some() {
+                speed *= 0.35;
+            }
             let want_x = wish_xz.x * speed;
             let want_z = wish_xz.y * speed;
             let accel = if p.on_ground { 15.0 } else { 4.5 };
@@ -1696,9 +1987,11 @@ impl Game {
 
     fn spawn_enemy(&mut self, key: (i32, i32), kind: EKind, home: V2, lvl: i32, seed: i32) {
         let h = world::floor_at(home.x, home.y);
+        // HTML GTYPES: fixed goblin stats per type.
         let (hp, dmg, speed, xp, radius, height, range) = match kind {
-            EKind::Raider => (42.0 + 15.0 * lvl as f32, 8.0 + 2.2 * lvl as f32, 5.1, 16 + 5 * lvl, 0.68, 2.05, 2.35),
-            EKind::Brute => (92.0 + 31.0 * lvl as f32, 14.0 + 3.1 * lvl as f32, 3.5, 32 + 9 * lvl, 1.05, 2.85, 3.05),
+            EKind::Raider => (48.0, 8.0, 6.2, 18, 0.60, 1.7 * 0.78, 1.9),
+            EKind::Brute => (150.0, 22.0, 3.6, 45, 0.80, 1.7 * 1.25, 3.0),
+            EKind::Shaman => (62.0, 14.0 * (1.0 + lvl as f32 * 0.03), 3.8, 38, 0.62, 1.7 * 0.88, 20.0),
             EKind::Wisp => (34.0 + 11.0 * lvl as f32, 9.0 + 2.2 * lvl as f32, 4.0, 22 + 6 * lvl, 0.72, 1.55, 24.0),
         };
         self.enemies.push(Enemy {
@@ -1768,7 +2061,52 @@ impl Game {
         const ECELL: f32 = 34.0;
         let pcx = (pp.x / ECELL).floor() as i32;
         let pcz = (pp.z / ECELL).floor() as i32;
-        let live = self.enemies.iter().filter(|e| e.alive).count();
+        let mut live = self.enemies.iter().filter(|e| e.alive).count();
+
+        // HTML CampMgr: goblin camps activate within 170 m. Each camp holds
+        // 4..6 goblins: the first is a brute, every third a shaman, the rest scouts.
+        let mut camp_sites: Vec<(f32, f32)> = Vec::new();
+        let camps: Vec<(f32, f32, f32, f32)> = world::sites_near(pp.x, pp.z, 260.0)
+            .into_iter()
+            .filter(|s| s.kind == world::Kind::Camp)
+            .map(|s| (s.x, s.z, s.pad_x, s.pad_z))
+            .collect();
+        for (sx, sz, _, _) in &camps {
+            camp_sites.push((*sx, *sz));
+            let d = (sx - pp.x).hypot(sz - pp.z);
+            if d > 170.0 {
+                continue;
+            }
+            let key = ((sx.round() as i32) * 2 + 1, (sz.round() as i32) * 2 + 1);
+            if self.enemies.iter().any(|e| e.key == key) {
+                continue;
+            }
+            if live >= 26 {
+                break;
+            }
+            let h = world::hash2(sx.floor() as i32, sz.floor() as i32, 811);
+            let n = 4 + (h * 3.0).floor() as usize;
+            let r_world = (sx * sx + sz * sz).sqrt();
+            let lvl = (1 + (r_world / 420.0).floor() as i32).clamp(1, 12);
+            for k in 0..n {
+                if live >= 26 {
+                    break;
+                }
+                let kind = if k == 0 { EKind::Brute } else if k % 3 == 1 { EKind::Shaman } else { EKind::Raider };
+                let a = k as f32 / n as f32 * std::f32::consts::TAU + h * 5.0;
+                let r = 6.0 + (k % 3) as f32 * 3.0;
+                let mut hx = sx + a.cos() * r;
+                let mut hz = sz + a.sin() * r;
+                if world::height_at(hx, hz) < 1.2 {
+                    hx = *sx;
+                    hz = *sz;
+                }
+                let seed = (world::hash2(*sx as i32 + k as i32, *sz as i32, 812) * 1e9) as i32;
+                self.spawn_enemy(key, kind, V2::new(hx, hz), lvl, seed);
+                live += 1;
+            }
+        }
+
         if live >= 26 {
             return;
         }
@@ -1819,8 +2157,13 @@ impl Game {
                 if world::height_at(hx, hz) < 1.1 {
                     continue;
                 }
+                // Keep the area around goblin camps clear of extra wild goblins.
+                if camp_sites.iter().any(|(sx, sz)| (hx - sx).hypot(hz - sz) < 52.0) {
+                    continue;
+                }
                 let hk = world::hash2(cx, cz, 7003);
-                let kind = if hk < 0.56 { EKind::Raider } else if hk < 0.82 { EKind::Brute } else { EKind::Wisp };
+                // Wild goblin scouts and brutes roam the world; gloom wisps are native to Aetheria.
+                let kind = if hk < 0.50 { EKind::Raider } else if hk < 0.70 { EKind::Brute } else if hk < 0.86 { EKind::Wisp } else { EKind::Shaman };
                 let r = (hx * hx + hz * hz).sqrt();
                 let lvl = (1 + (r / 420.0).floor() as i32).clamp(1, 12);
                 let seed = (world::hash2(cx, cz, 7004) * 1e9) as i32;
@@ -1866,6 +2209,7 @@ impl Game {
             let aggro_r = match e.kind {
                 EKind::Raider => 27.0,
                 EKind::Brute => 25.0,
+                EKind::Shaman => 30.0,
                 EKind::Wisp => 31.0,
             };
             let home_d = (e.pos.x - e.home.x).hypot(e.pos.z - e.home.y);
@@ -1896,6 +2240,26 @@ impl Game {
                                     color: [0.72, 0.45, 1.0, 0.95],
                                 });
                             }
+                            EKind::Shaman => {
+                                let origin = V3::new(e.pos.x, e.pos.y + 1.35, e.pos.z);
+                                let target = V3::new(pp.x, pp.y + 1.15, pp.z);
+                                let dir = (target - origin).norm();
+                                shots.push(Projectile {
+                                    pos: origin + dir * 0.7,
+                                    vel: dir * 22.0,
+                                    life: 2.4,
+                                    dmg: e.dmg,
+                                    hostile: true,
+                                    color: [0.62, 0.38, 0.95, 0.95],
+                                });
+                            }
+                            EKind::Brute => {
+                                // Brute slams a 3.6 m zone 2.2 m ahead.
+                                let reach = e.attack_range + 2.2;
+                                if player_alive && dist < reach && dy.abs() < 4.0 {
+                                    melee_hits.push((e.dmg, V2::new(e.pos.x, e.pos.z), 12.0));
+                                }
+                            }
                             _ => {
                                 if player_alive && dist < e.attack_range + 1.35 && dy.abs() < 3.6 {
                                     melee_hits.push((e.dmg, V2::new(e.pos.x, e.pos.z), 6.0));
@@ -1903,8 +2267,9 @@ impl Game {
                             }
                         }
                         e.atk_cd = match e.kind {
-                            EKind::Raider => 1.55,
-                            EKind::Brute => 2.15,
+                            EKind::Raider => 1.1,
+                            EKind::Brute => 2.2,
+                            EKind::Shaman => 2.4,
                             EKind::Wisp => 2.45,
                         };
                     }
@@ -1924,6 +2289,17 @@ impl Game {
                                 e.windup = 0.55;
                             }
                         }
+                        EKind::Shaman => {
+                            // Shaman keeps a 9..17 m range and fires bolts.
+                            let radial = if dist > 17.0 { 1.0 } else if dist < 9.0 { -0.9 } else { 0.0 };
+                            let sx = -uz;
+                            let sz = ux;
+                            e.pos.x += (ux * radial + sx * 0.40) * speed * dt;
+                            e.pos.z += (uz * radial + sz * 0.40) * speed * dt;
+                            if dist < 20.0 && dist > 2.6 && e.atk_cd <= 0.0 {
+                                e.windup = 0.8;
+                            }
+                        }
                         _ => {
                             let reach = e.attack_range - 0.25;
                             if dist > reach {
@@ -1931,7 +2307,11 @@ impl Game {
                                 e.pos.z += uz * speed * dt;
                             }
                             if dist <= e.attack_range && e.atk_cd <= 0.0 {
-                                e.windup = if e.kind == EKind::Brute { 0.55 } else { 0.42 };
+                                e.windup = match e.kind {
+                                    EKind::Brute => 0.8,
+                                    EKind::Raider => 0.35,
+                                    _ => 0.42,
+                                };
                             }
                         }
                     }
@@ -2276,6 +2656,7 @@ pub fn parse_save(raw: &str) -> Option<SaveData> {
             "hp" => s.hp = v.parse().unwrap_or(100.0),
             "mp" => s.mp = v.parse().unwrap_or(60.0),
             "el" => s.el = v.parse().unwrap_or(0),
+            "skill" => s.skill = v.parse().unwrap_or(0),
             "x" => s.x = v.parse().unwrap_or(f32::NAN),
             "z" => s.z = v.parse().unwrap_or(f32::NAN),
             "yaw" => s.yaw = v.parse().unwrap_or(0.0),
