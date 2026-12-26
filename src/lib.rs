@@ -1,5 +1,6 @@
 //! AETHERIA - native Rust conversion of the open-world action game.
 
+pub mod colossi;
 pub mod font;
 pub mod game;
 pub mod hud;

@@ -26,7 +26,7 @@ What the workflow does:
 2. Installs Java 17 (Temurin).
 3. Installs Rust stable with the `aarch64-linux-android` and `x86_64-linux-android` targets.
 4. Installs the Android command-line tools, platform 35, build-tools 35.0.0 and NDK 27.2.12479018.
-5. Runs the five host gameplay tests: `cargo test --test gameplay`.
+5. Runs the host gameplay tests: `cargo test --test gameplay`.
 6. Runs `./build-android.sh` to make `dist/Aetheria-rust.apk`.
 7. Uploads the APK as a workflow artifact.
 8. On a release, or when you set `release_tag` in manual dispatch, attaches the APK to the GitHub release.
@@ -34,7 +34,7 @@ What the workflow does:
 ### Make a new release from GitHub Actions
 
 1. Open **Actions -> Build Android APK -> Run workflow**.
-2. Set `release_tag` to a new tag, for example `v1.0.5`.
+2. Set `release_tag` to a new tag, for example `v1.0.6`.
 3. Click **Run workflow**. When the run finishes, the release and APK asset appear on the Releases page.
 
 ## Option B - Build on Ubuntu 24.04 or Debian 12
@@ -139,7 +139,7 @@ unzip -l dist/Aetheria-rust.apk
 
 Expected results:
 
-- Package `com.aetheria.rust`, label `AETHERIA`, version 1.0.5.
+- Package `com.aetheria.rust`, label `AETHERIA`, version 1.0.6.
 - Minimum SDK 26 (Android 8.0), target SDK 35.
 - `native-code: 'arm64-v8a' 'x86_64'`.
 - `Verifies` and valid v2 and v3 signatures.
@@ -185,4 +185,4 @@ Keep the keystore and its passwords safe. Android needs the same key for every u
 
 ## What is not verified
 
-The build and the five host tests pass. The APK has a valid signature and the expected manifest. The game was **not** run on a physical Android phone while this repository was made, because the build environment had no hardware acceleration for an emulator. Please install it on a phone and report any problems on the repository Issues page.
+The build and the host tests pass. The APK has a valid signature and the expected manifest. The game was **not** run on a physical Android phone while this repository was made, because the build environment had no hardware acceleration for an emulator. Please install it on a phone and report any problems on the repository Issues page.

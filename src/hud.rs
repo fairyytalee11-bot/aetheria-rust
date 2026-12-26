@@ -649,6 +649,20 @@ fn draw_minimap(g: &Game, ui: &mut UiBatch) {
             ui.circle(mx, my, 1.9 * s, [c[0], c[1], c[2], 0.9], 6);
         }
     }
+    // colossi as large markers
+    for c in &g.colossi {
+        let (mx, my, inside) = to_map(c.pos.x, c.pos.z);
+        if inside {
+            let rr = if c.def.is_levi() { 5.2 * s } else { 4.4 * s };
+            let col = match c.def.typ {
+                crate::colossi::TITAN => [0.84, 0.80, 0.72, 0.95],
+                crate::colossi::STAG => [0.62, 1.0, 0.95, 0.95],
+                _ => [0.42, 0.68, 1.0, 0.95],
+            };
+            ui.diamond(mx, my, rr, rr, col);
+            ui.diamond(mx, my, rr * 0.42, rr * 0.42, [1.0, 1.0, 1.0, 0.9]);
+        }
+    }
     // player arrow (north-up map; camera rotation is not applied)
     let fx = p.yaw.sin();
     let fz = p.yaw.cos();

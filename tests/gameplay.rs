@@ -429,7 +429,13 @@ fn wildlife_species_registry_spawn_and_combat() {
     let (xp0, lvl0, k0) = (g.player.xp, g.player.lvl, g.player.kills);
     let (ax, ay) = btn_pos(&g, Btn::Attack);
     g.pointer_down(1, ax, ay);
-    step(&mut g, 1.6);
+    for _ in 0..96 {
+        g.update(1.0 / 60.0);
+        // Keep only the hare, so newly spawned wildlife cannot take the hit.
+        if g.mobs.len() > 1 {
+            g.mobs.truncate(1);
+        }
+    }
     g.pointer_up(1);
     assert_eq!(g.player.kills, k0 + 1, "attack did not kill the hare");
     assert!(!g.mobs[0].alive, "hare should be dead");
@@ -447,4 +453,60 @@ fn wildlife_species_registry_spawn_and_combat() {
     let hp_max_now = hp_max(g.player.lvl);
     assert!(g.mobs[0].st == mobs::ST_CHASE || !g.mobs[0].alive, "wolf did not chase the player");
     assert!(g.player.hp < hp_max_now, "wolf did not bite the player (hp {} of {})", g.player.hp, hp_max_now);
+}
+
+#[test]
+fn colossi_definitions_pose_and_spawn() {
+    use aetheria::colossi;
+    // Colossus hashes use the world seed, so set the world first.
+    let mut g = new_world(3);
+    // The three fixed colossi match the HTML COLOSSI_DEF.
+    let defs = colossi::defs_near(0.0, 0.0);
+    let titan = defs.iter().find(|d| d.typ == colossi::TITAN).unwrap().clone();
+    let stag = defs.iter().find(|d| d.typ == colossi::STAG).unwrap().clone();
+    let levi = defs.iter().find(|d| d.typ == colossi::LEVI).unwrap().clone();
+    assert_eq!((titan.ax, titan.az, titan.r, titan.spd), (380.0, -430.0, 150.0, 2.4));
+    assert_eq!((stag.ax, stag.az, stag.r, stag.spd), (-260.0, 380.0, 90.0, 3.2));
+    assert_eq!((levi.ax, levi.az, levi.r, levi.spd, levi.alt), (260.0, -980.0, 650.0, 34.0, 300.0));
+    assert_eq!(titan.name(), "Stone Titan");
+    assert_eq!(stag.name(), "Spirit Stag");
+    assert_eq!(levi.name(), "Sky Leviathan");
+    // Random cell colossi exist and stay in the HTML stat ranges.
+    let mut random = 0;
+    for a in -4..=4 {
+        for b in -4..=4 {
+            let cx = a as f32 * colossi::CCELL + 100.0;
+            let cz = b as f32 * colossi::CCELL + 100.0;
+            for d in colossi::defs_near(cx, cz) {
+                if d.key > 3 {
+                    random += 1;
+                    assert!(d.r > 80.0 && d.spd >= 3.0);
+                    if d.is_levi() {
+                        assert!(d.alt >= 260.0 && d.alt <= 410.0);
+                    }
+                }
+            }
+        }
+    }
+    assert!(random > 0, "no random cell colossi found");
+    // Pose follows the orbit: the titan stays R away from its axis and on the ground.
+    let p = colossi::pose(&titan, 0.0);
+    let dist = ((p.x - titan.ax).powi(2) + (p.z - titan.az).powi(2)).sqrt();
+    assert!((dist - titan.r).abs() < 0.01, "titan orbit radius {dist}");
+    assert!((p.y - world::height_at(p.x, p.z)).abs() < 0.01);
+
+    // Spawning: stand next to the titan's current position; it appears and walks.
+    let now = g.time;
+    let p0 = colossi::pose(&titan, now + colossi::t0_of(&titan));
+    let x = p0.x + 30.0;
+    let z = p0.z;
+    g.player.pos = V3::new(x, world::floor_at(x, z) + 0.05, z);
+    g.update(1.0 / 60.0);
+    let c = g.colossi.iter().find(|c| c.def.typ == colossi::TITAN).expect("titan did not spawn").clone();
+    assert!(c.dist < 80.0, "titan spawned too far: {}", c.dist);
+    let (x0, z0) = (c.pos.x, c.pos.z);
+    step(&mut g, 2.0);
+    let c = g.colossi.iter().find(|c| c.def.typ == colossi::TITAN).expect("titan vanished");
+    assert!(c.phase > 0.1, "titan did not animate");
+    assert!((c.pos.x - x0).hypot(c.pos.z - z0) > 0.2, "titan did not move");
 }

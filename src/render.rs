@@ -6,6 +6,7 @@
 use crate::game::{EKind, Game, Player, Screen};
 use crate::math::{clamp, lerp, rgba, Mat4, V3};
 use crate::mesh::{MeshBuilder, WorldVertex};
+use crate::colossi;
 use crate::mobs;
 use crate::ui::{UiBatch, UiVertex};
 use crate::world;
@@ -206,6 +207,7 @@ pub struct Renderer {
     last_generation_known: bool,
     opaque: Vec<WorldVertex>,
     alpha: Vec<WorldVertex>,
+    distant: Vec<WorldVertex>,
     ui_batch: UiBatch,
 }
 
@@ -246,6 +248,7 @@ impl Renderer {
                 last_generation_known: false,
                 opaque: Vec::with_capacity(18_000),
                 alpha: Vec::with_capacity(8_000),
+                distant: Vec::with_capacity(8_000),
                 ui_batch: UiBatch::new(),
             })
         }
@@ -369,9 +372,11 @@ impl Renderer {
             // ---- build entity geometry for this frame ----
             self.opaque.clear();
             self.alpha.clear();
-            build_dynamic(g, &mut self.opaque, &mut self.alpha);
+            self.distant.clear();
+            build_dynamic(g, &mut self.opaque, &mut self.alpha, &mut self.distant);
             let opaque_verts = std::mem::take(&mut self.opaque);
             let alpha_verts = std::mem::take(&mut self.alpha);
+            let distant_verts = std::mem::take(&mut self.distant);
             let vt_size = std::mem::size_of::<WorldVertex>() as isize;
 
             // ---- world program + shared uniforms ----
@@ -405,6 +410,16 @@ impl Renderer {
                 glDrawArrays(GL_TRIANGLES, 0, opaque_verts.len() as i32);
             }
 
+            // ---- sky colossi: light fog so the leviathan reads at range ----
+            if !distant_verts.is_empty() {
+                glUniform2f(self.u_fog, 700.0, 2600.0);
+                glBindBuffer(GL_ARRAY_BUFFER, self.dyn_vbo);
+                glBufferData(GL_ARRAY_BUFFER, distant_verts.len() as isize * vt_size, distant_verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+                self.set_world_attribs();
+                glDrawArrays(GL_TRIANGLES, 0, distant_verts.len() as i32);
+                glUniform2f(self.u_fog, 120.0, 270.0);
+            }
+
             // ---- transparent geometry: water, shadows, rings, particles, glows ----
             if !alpha_verts.is_empty() {
                 glEnable(GL_BLEND);
@@ -418,8 +433,10 @@ impl Renderer {
             }
             self.opaque = opaque_verts;
             self.alpha = alpha_verts;
+            self.distant = distant_verts;
             self.opaque.clear();
             self.alpha.clear();
+            self.distant.clear();
 
             // ---- HUD / menus (2D over everything; the sky part stays behind the world) ----
             g.build_ui(&mut self.ui_batch);
@@ -1121,7 +1138,288 @@ fn build_mob(out: &mut Vec<WorldVertex>, m: &mobs::Mob, flash: f32, scale: f32) 
     add_mb(out, mb);
 }
 
-fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldVertex>) {
+// ---------------------------------------------------------------------------
+// Colossi: Stone Titan, Spirit Stag and Sky Leviathan
+// ---------------------------------------------------------------------------
+
+fn ry(p: V3, yaw: f32) -> V3 {
+    let (s, c) = yaw.sin_cos();
+    V3::new(p.x * c + p.z * s, p.y, -p.x * s + p.z * c)
+}
+
+fn rx(p: V3, a: f32) -> V3 {
+    let (s, c) = a.sin_cos();
+    V3::new(p.x, p.y * c - p.z * s, p.y * s + p.z * c)
+}
+
+fn build_titan(mb: &mut MeshBuilder, c: &colossi::Colossus, time: f32) {
+    let yaw = c.yaw;
+    let base = c.pos;
+    let ph = c.phase;
+    let s = ph.sin();
+    let cs = ph.cos();
+    let k = c.speed_k;
+    let greet = c.greet_t > 0.0;
+    let arm_rot = [
+        s * 0.4 * k - 0.1,
+        if greet { -2.6 + (time * 4.0).sin() * 0.15 } else { -s * 0.4 * k - 0.1 },
+    ];
+    let fore_rot = [
+        -0.5 - s.max(0.0) * 0.3,
+        if greet { -0.4 } else { -0.5 - (-s).max(0.0) * 0.3 },
+    ];
+    let leg_rot = [-s * 0.5 * k, s * 0.5 * k];
+    let shin_rot = [(-cs).max(0.0) * 0.7 * k, cs.max(0.0) * 0.7 * k];
+    let hips_y = 2.6 - s.abs() * 0.18 * k;
+    let torso_yaw = cs * 0.06 * k;
+    let torso_pitch = 0.05 * k;
+    let head_yaw = if greet { 0.0 } else { (time * 0.3).sin() * 0.3 };
+    let wt = |p: V3| base + ry(p * 7.0, yaw);
+    let stone = [0.46, 0.43, 0.40, 1.0];
+    let stone_d = [0.38, 0.35, 0.33, 1.0];
+    let stone_l = [0.50, 0.47, 0.43, 1.0];
+    let moss = [0.22, 0.42, 0.14, 1.0];
+    let leaf = [0.20, 0.50, 0.15, 1.0];
+    let wood = [0.34, 0.24, 0.14, 1.0];
+    let glow = [0.5, 1.0, 0.85, 1.0];
+    let ell = |mb: &mut MeshBuilder, p: V3, r: V3, col: [f32; 4]| {
+        mb.ellipsoid(wt(p), r * 7.0, 6, 4, col, yaw);
+    };
+    let beam = |mb: &mut MeshBuilder, a: V3, b: V3, rad: f32, col: [f32; 4]| {
+        mb.beam(wt(a), wt(b), rad * 7.0, col);
+    };
+    let hips_pt = |p: V3| V3::new(0.0, hips_y, 0.0) + p;
+    let torso_pt = move |p: V3| V3::new(0.0, hips_y, 0.0) + rx(ry(p, torso_yaw), torso_pitch);
+
+    // Hips.
+    ell(mb, hips_pt(V3::new(0.0, 0.0, 0.0)), V3::new(0.95 * 1.4, 0.95 * 0.7, 0.95), stone);
+    ell(mb, hips_pt(V3::new(-0.9, -0.1, 0.1)), V3::new(0.6, 0.6, 0.6), stone_d);
+    ell(mb, hips_pt(V3::new(0.9, -0.1, -0.1)), V3::new(0.6, 0.6, 0.6), stone_d);
+
+    // Torso and moss.
+    ell(mb, torso_pt(V3::new(0.0, 1.3, 0.0)), V3::new(1.5 * 1.2, 1.5 * 0.95, 1.5), stone);
+    ell(mb, torso_pt(V3::new(0.0, 2.5, 0.1)), V3::new(1.1 * 1.05, 1.1 * 1.05, 1.1 * 1.05), stone_l);
+    ell(mb, torso_pt(V3::new(0.0, 0.4, 0.5)), V3::new(0.8 * 0.9, 0.8 * 0.9, 0.8 * 0.9), stone_d);
+    for i in 0..9 {
+        let h1 = world::hash2(i, 1, 701);
+        let h2 = world::hash2(i, 2, 701);
+        let h3 = world::hash2(i, 3, 701);
+        let h4 = world::hash2(i, 4, 701);
+        let rr = 0.3 + h1 * 0.35;
+        ell(
+            mb,
+            torso_pt(V3::new((h2 - 0.5) * 2.4, 3.4 + h3 * 0.5, (h4 - 0.5) * 1.4)),
+            V3::new(rr, rr, rr),
+            moss,
+        );
+    }
+    // Two small trees grow on the shoulders.
+    beam(mb, torso_pt(V3::new(-0.7, 3.4, -0.4)), torso_pt(V3::new(-0.7, 4.0, -0.4)), 0.12, wood);
+    ell(mb, torso_pt(V3::new(-0.7, 4.4, -0.4)), V3::new(0.8, 0.8, 0.8), leaf);
+    beam(mb, torso_pt(V3::new(0.9, 3.3, -0.5)), torso_pt(V3::new(0.9, 3.8, -0.5)), 0.10, wood);
+    ell(mb, torso_pt(V3::new(0.9, 4.0, -0.5)), V3::new(0.6, 0.6, 0.6), leaf);
+    // Glowing chest runes.
+    ell(mb, torso_pt(V3::new(0.0, 1.6, 1.0)), V3::new(0.32, 0.45, 0.16), glow);
+    beam(mb, torso_pt(V3::new(0.5, 1.0, 0.95)), torso_pt(V3::new(0.72, 1.55, 0.85)), 0.045, glow);
+    beam(mb, torso_pt(V3::new(-0.5, 1.35, 0.95)), torso_pt(V3::new(-0.78, 1.85, 0.85)), 0.045, glow);
+
+    // Head.
+    let head_pt = move |p: V3| torso_pt(V3::new(0.0, 3.7, 0.35) + ry(p, head_yaw));
+    ell(mb, head_pt(V3::new(0.0, 0.0, 0.0)), V3::new(0.72 * 1.1, 0.72 * 1.1 * 0.85, 0.72 * 1.1), stone_l);
+    ell(mb, head_pt(V3::new(0.0, -0.45, 0.35)), V3::new(0.62, 0.34, 0.5), stone_d);
+    ell(mb, head_pt(V3::new(0.0, 0.75, -0.1)), V3::new(0.3, 0.3, 0.3), moss);
+    ell(mb, head_pt(V3::new(0.27, 0.04, 0.62)), V3::new(0.11, 0.11, 0.11), glow);
+    ell(mb, head_pt(V3::new(-0.27, 0.04, 0.62)), V3::new(0.11, 0.11, 0.11), glow);
+
+    // Arms.
+    for (i, sx) in [-1.0f32, 1.0].iter().enumerate() {
+        let sx = *sx;
+        let sh_p = torso_pt(V3::new(sx * 2.2, 2.9, 0.0));
+        let el_p = sh_p + rx(V3::new(0.0, -2.2, 0.0), arm_rot[i]);
+        let sh_pt = move |p: V3| sh_p + rx(p, arm_rot[i]);
+        let el_pt = move |p: V3| el_p + rx(p, fore_rot[i]);
+        ell(mb, sh_pt(V3::new(0.0, 0.1, 0.0)), V3::new(0.9, 0.9, 0.9), stone);
+        for j in 0..3 {
+            let yy = -0.5 - j as f32 * 1.2;
+            ell(mb, sh_pt(V3::new(0.0, yy, 0.0)), V3::new(0.62 * 0.95, 0.62 * 0.85, 0.62), if j % 2 == 0 { stone } else { stone_d });
+        }
+        for j in 0..3 {
+            ell(mb, el_pt(V3::new(0.0, -j as f32 * 1.1, 0.0)), V3::new(0.65 * 0.95, 0.65 * 0.85, 0.65), stone);
+        }
+        ell(mb, el_pt(V3::new(0.0, -2.4, 0.1)), V3::new(0.95 * 1.1, 0.95, 0.95), stone_l);
+    }
+
+    // Legs.
+    for (i, sx) in [-1.0f32, 1.0].iter().enumerate() {
+        let sx = *sx;
+        let hp_p = hips_pt(V3::new(sx * 0.8, -0.2, 0.0));
+        let kn_p = hp_p + rx(V3::new(0.0, -2.3, 0.0), leg_rot[i]);
+        let hp_pt = move |p: V3| hp_p + rx(p, leg_rot[i]);
+        let kn_pt = move |p: V3| kn_p + rx(p, shin_rot[i]);
+        for j in 0..3 {
+            ell(mb, hp_pt(V3::new(0.0, -j as f32 * 1.0, 0.0)), V3::new(0.75 * 0.95, 0.75 * 0.85, 0.75), stone);
+        }
+        for j in 0..3 {
+            ell(mb, kn_pt(V3::new(0.0, -j as f32 * 0.95, 0.0)), V3::new(0.7 * 0.95, 0.7 * 0.85, 0.7), stone_d);
+        }
+        ell(mb, kn_pt(V3::new(0.0, -2.3, 0.45)), V3::new(0.9 * 1.1, 0.9 * 0.6, 0.9 * 1.5), stone_l);
+        ell(mb, kn_pt(V3::new(0.0, -0.3, 0.4)), V3::new(0.35, 0.35, 0.35), moss);
+    }
+}
+
+fn build_stag(mb: &mut MeshBuilder, c: &colossi::Colossus, time: f32) {
+    let yaw = c.yaw;
+    let base = c.pos;
+    let ph = c.phase;
+    let s = ph.sin();
+    let k = c.speed_k;
+    let body_y = 2.3 + s.abs() * 0.05 * k;
+    let body = [0.92, 0.96, 1.0, 1.0];
+    let body_d = [0.84, 0.90, 0.96, 1.0];
+    let glow = [0.55, 1.0, 0.95, 1.0];
+    let dark = [0.1, 0.1, 0.12, 1.0];
+    let eye = [0.05, 0.15, 0.2, 1.0];
+    let glow_eye = [0.6, 1.0, 0.95, 1.0];
+    let wt = |p: V3| base + ry(p * 3.4, yaw);
+    let ell = |mb: &mut MeshBuilder, p: V3, r: V3, col: [f32; 4]| {
+        mb.ellipsoid(wt(p), r * 3.4, 7, 5, col, yaw);
+    };
+    let beam = |mb: &mut MeshBuilder, a: V3, b: V3, rad: f32, col: [f32; 4]| {
+        mb.beam(wt(a), wt(b), rad * 3.4, col);
+    };
+    let bpt = move |p: V3| V3::new(0.0, body_y, 0.0) + p;
+
+    // Body with glowing spots.
+    ell(mb, bpt(V3::new(0.0, 0.0, 0.0)), V3::new(0.7 * 0.7, 0.7 * 0.62, 0.7 * 1.35), body);
+    ell(mb, bpt(V3::new(0.0, 0.1, 0.8)), V3::new(0.5 * 0.8, 0.5 * 0.9, 0.5), body);
+    ell(mb, bpt(V3::new(0.0, 0.2, -0.9)), V3::new(0.38 * 0.95, 0.38 * 0.95, 0.38 * 0.95), body_d);
+    beam(mb, bpt(V3::new(0.0, 0.3, -1.05)), bpt(V3::new(0.0, 0.55, -1.62)), 0.11, body);
+    for i in 0..7 {
+        ell(mb, bpt(V3::new((i % 2) as f32 - 0.5, 0.25 + (i % 3) as f32 * 0.1, -0.4 + i as f32 * 0.18)), V3::new(0.1, 0.1, 0.1), glow);
+    }
+
+    // Neck and head.
+    let neck_rot = 0.1 * (time * 0.7).sin() + c.gk * 1.1;
+    let head_rot = c.gk * 0.5;
+    let neck_p = bpt(V3::new(0.0, 0.35, 0.85));
+    let head_p = neck_p + rx(V3::new(0.0, 1.05, 0.65), neck_rot);
+    let neck_pt = move |p: V3| neck_p + rx(p, neck_rot);
+    let head_pt = move |p: V3| head_p + rx(p, head_rot);
+    ell(mb, neck_pt(V3::new(0.0, 0.25, 0.25)), V3::new(0.36, 0.45, 0.36), body);
+    ell(mb, head_pt(V3::new(0.0, 0.0, 0.0)), V3::new(0.32 * 0.8, 0.32, 0.32 * 1.2), body);
+    ell(mb, head_pt(V3::new(0.0, -0.12, 0.42)), V3::new(0.2 * 0.8, 0.2, 0.2 * 1.2), body);
+    ell(mb, head_pt(V3::new(0.0, -0.08, 0.6)), V3::new(0.06, 0.06, 0.06), dark);
+    for sx in [-1.0f32, 1.0] {
+        beam(mb, head_pt(V3::new(sx * 0.2, 0.1, -0.05)), head_pt(V3::new(sx * 0.5, 0.42, -0.25)), 0.06, body);
+        ell(mb, head_pt(V3::new(sx * 0.2, 0.08, 0.22)), V3::new(0.04, 0.04, 0.04), eye);
+        // Branching glowing antlers.
+        let mut x = sx * 0.14;
+        let mut y = 0.22;
+        let mut z = -0.05;
+        for i in 0..5 {
+            let t = i as f32;
+            beam(mb, head_pt(V3::new(x, y, z)), head_pt(V3::new(x + sx * 0.2, y + 0.4, z)), 0.045 - t * 0.004, glow);
+            let bx = x + sx * 0.2;
+            let by = y + 0.4;
+            beam(mb, head_pt(V3::new(bx, by, z)), head_pt(V3::new(bx + sx * 0.2, by + 0.4, z)), 0.028, glow);
+            beam(mb, head_pt(V3::new(bx + sx * 0.2, by + 0.4, z)), head_pt(V3::new(bx + sx * 0.25, by + 0.7, z)), 0.02, glow);
+            x += sx * 0.24;
+            y += 0.46;
+            z -= 0.1;
+        }
+        beam(mb, head_pt(V3::new(x, y, z)), head_pt(V3::new(x + sx * 0.15, y + 0.5, z)), 0.04, glow);
+        let _ = glow_eye;
+    }
+
+    // Four legs.
+    let feet = [(-0.4f32, 0.7f32), (0.4, 0.7), (-0.4, -0.75), (0.4, -0.75)];
+    let lrot = [s, -s, -s, s];
+    for (i, (lx, lz)) in feet.iter().enumerate() {
+        let hp = bpt(V3::new(*lx, -0.35, *lz));
+        let ang = lrot[i] * 0.45 * k;
+        let shin_ang = (0.0f32).max(-(ph + if i % 2 == 1 { std::f32::consts::PI } else { 0.0 }).cos()) * 0.6 * k;
+        let knee = hp + rx(V3::new(0.0, -1.1, 0.0), ang);
+        let foot = knee + rx(V3::new(0.0, -1.05, 0.0), ang + shin_ang);
+        beam(mb, hp, knee, 0.17, body);
+        beam(mb, knee, foot, 0.11, body);
+        ell(mb, foot + V3::new(0.0, -0.06, 0.0), V3::new(0.13, 0.1, 0.14), body_d);
+    }
+}
+
+fn build_leviathan(mb: &mut MeshBuilder, c: &colossi::Colossus, time: f32) {
+    let t = time + c.t0;
+    let n = 34usize;
+    let cc = [0.18, 0.42, 0.62, 1.0];
+    let cb = [0.55, 0.82, 0.9, 1.0];
+    let gold = [0.9, 0.85, 0.6, 1.0];
+    let glow = [0.6, 1.0, 1.0, 1.0];
+    let fin = [0.25, 0.6, 0.85, 1.0];
+    let fin2 = [0.5, 0.85, 0.95, 1.0];
+    let seg_dt = 3.3 / 34.0 * 4.5;
+    for i in 0..n {
+        let ti = t - i as f32 * seg_dt;
+        let p = colossi::pose(&c.def, ti);
+        let p2 = colossi::pose(&c.def, ti + 0.3);
+        let pos = V3::new(p.x, p.y + (t * 1.5 - i as f32 * 0.5).sin() * 3.0, p.z);
+        let mut fwd = V3::new(p2.x - p.x, p2.y - p.y, p2.z - p.z);
+        if fwd.len() < 0.05 {
+            fwd = V3::new(p.yaw.sin(), 0.0, p.yaw.cos());
+        }
+        let yaw = fwd.x.atan2(fwd.z);
+        let sc = if i == 0 { 1.0 } else { 1.0 - (i as f32 / n as f32) * 0.62 };
+        let tf = move |q: V3| pos + ry(q * sc, yaw);
+        let ell = |mb: &mut MeshBuilder, q: V3, r: V3, col: [f32; 4]| {
+            mb.ellipsoid(tf(q), r * sc, 7, 4, col, yaw);
+        };
+        let beam = |mb: &mut MeshBuilder, a: V3, b: V3, rad: f32, col: [f32; 4]| {
+            mb.beam(tf(a), tf(b), rad * sc, col);
+        };
+        if i == 0 {
+            ell(mb, V3::ZERO, V3::new(9.0 * 0.9, 9.0 * 0.75, 9.0 * 1.5), cc);
+            ell(mb, V3::new(0.0, -2.4, 9.0), V3::new(6.0 * 0.85, 6.0 * 0.5, 6.0 * 1.2), cc);
+            for sx in [-1.0f32, 1.0] {
+                beam(mb, V3::new(sx * 5.0, 5.0, -3.0), V3::new(sx * 9.0, 10.5, -9.0), 1.3, gold);
+                ell(mb, V3::new(sx * 6.4, 2.2, 6.0), V3::new(0.9, 0.9, 0.9), [0.7, 1.0, 0.95, 1.0]);
+                beam(mb, V3::new(sx * 2.5, -4.2, 12.0), V3::new(sx * 2.5, -8.2, 12.5), 0.7, [0.95, 0.95, 0.9, 1.0]);
+            }
+            for j in 0..5 {
+                let len = 5.0 - j as f32 * 0.5;
+                beam(
+                    mb,
+                    V3::new(0.0, 6.5, 2.0 - j as f32 * 3.2),
+                    V3::new(0.0, 6.5 + len, 2.0 - j as f32 * 3.2 - len * 0.6),
+                    0.9,
+                    [0.3, 0.6, 0.75, 1.0],
+                );
+            }
+        } else {
+            let tfac = (i as f32 / n as f32).min(1.0);
+            let r = 6.5 - tfac * 4.0;
+            ell(mb, V3::ZERO, V3::new(r * 0.95, r, r * 1.7), cc);
+            ell(mb, V3::new(0.0, -r * 0.45, 0.0), V3::new(r * 0.85 * 0.8, r * 0.85 * 0.7, r * 0.85 * 1.6), cb);
+            if i % 3 == 0 {
+                beam(mb, V3::new(0.0, r * 0.8, 0.0), V3::new(0.0, r * 0.8 + r * 0.8, -r * 0.5), r * 0.3, gold);
+            }
+            if i % 6 == 2 {
+                for sx in [-1.0f32, 1.0] {
+                    let a = tf(V3::new(sx * r * 0.6, 0.0, 4.0));
+                    let b = tf(V3::new(sx * r * 4.2, -r * 0.6, -1.0));
+                    let d = tf(V3::new(sx * r * 3.6, -r * 0.9, -6.0));
+                    let e = tf(V3::new(sx * r * 0.6, 0.0, -4.0));
+                    mb.tri(a, b, d, fin);
+                    mb.tri(a, d, e, fin);
+                    mb.tri(a, e, d, fin2);
+                    mb.tri(a, d, b, fin2);
+                }
+            }
+            if i % 2 == 0 {
+                ell(mb, V3::new(0.0, -4.5, 0.0), V3::new(1.2, 1.2, 1.2), glow);
+            }
+        }
+    }
+}
+
+fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldVertex>, distant: &mut Vec<WorldVertex>) {
     let focus = g.focus_point();
     let cam_f = (g.cam_target - g.cam_pos).norm();
     let mut cam_r = cam_f.cross(V3::UP).norm();
@@ -1180,6 +1478,32 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
             // warning spark above a foe that is about to strike
             let c = if e.kind == EKind::Wisp { [0.72, 0.48, 1.0, 0.85] } else { [1.0, 0.40, 0.30, 0.85] };
             add_billboard(alpha, e.pos + V3::new(0.0, e.height + 0.35, 0.0), cam_r, cam_u, 0.9 + 0.2 * (g.time * 18.0).sin(), c);
+        }
+    }
+
+    // Colossi: titans and stags with the world, leviathans in the far sky list.
+    for c in &g.colossi {
+        if c.def.is_levi() {
+            if c.pos.dist_xz(g.cam_pos) > 2600.0 {
+                continue;
+            }
+            let mut mb = MeshBuilder::new();
+            build_leviathan(&mut mb, c, g.time);
+            add_mb(distant, mb);
+        } else {
+            if c.pos.dist_xz(g.cam_pos) > 320.0 {
+                continue;
+            }
+            let mut mb = MeshBuilder::new();
+            if c.def.typ == colossi::TITAN {
+                build_titan(&mut mb, c, g.time);
+            } else {
+                build_stag(&mut mb, c, g.time);
+            }
+            add_mb(opaque, mb);
+            let fl = world::floor_at(c.pos.x, c.pos.z);
+            let rr = if c.def.typ == colossi::TITAN { 13.0 } else { 5.0 };
+            add_shadow(alpha, c.pos.x, c.pos.z, fl + 0.08, rr, rr * 0.85, 0.22);
         }
     }
 

@@ -1,6 +1,7 @@
 //! Core game state, simulation, combat, saving and touch input.
 
 use crate::math::{clamp, damp, damp_ang, lerp, smoothstep, Mat4, V2, V3};
+use crate::colossi::{self, Colossus};
 use crate::mobs::{self, Mob};
 use crate::ui::{self, Btn, UiBatch};
 use crate::world::{self, BoxCollider, Site, SkyPalette};
@@ -395,6 +396,7 @@ pub struct Game {
     pub player: Player,
     pub enemies: Vec<Enemy>,
     pub mobs: Vec<Mob>,
+    pub colossi: Vec<Colossus>,
     mob_spawn_t: f32,
     pub projectiles: Vec<Projectile>,
     pub loot: Vec<Loot>,
@@ -467,6 +469,7 @@ impl Game {
             player: Player::default(),
             enemies: Vec::new(),
             mobs: Vec::new(),
+            colossi: Vec::new(),
             mob_spawn_t: 0.0,
             projectiles: Vec::new(),
             loot: Vec::new(),
@@ -545,6 +548,7 @@ impl Game {
         self.dawn_site = site;
         self.enemies.clear();
         self.mobs.clear();
+        self.colossi.clear();
         self.mob_spawn_t = 0.0;
         self.projectiles.clear();
         self.loot.clear();
@@ -1881,7 +1885,7 @@ impl Game {
         self.cam_pos = eye;
         self.cam_target = target;
         let aspect = (self.w / self.h.max(1.0)).max(0.2);
-        self.proj = Mat4::perspective(56f32.to_radians(), aspect, 0.15, 900.0);
+        self.proj = Mat4::perspective(56f32.to_radians(), aspect, 0.15, 2600.0);
         self.view = Mat4::look_at(eye, target, V3::UP);
         self.view_proj = self.proj.mul(&self.view);
         self.shake = 0.0;
@@ -1925,6 +1929,7 @@ impl Game {
         self.update_player(dt);
         self.update_enemies(dt);
         self.update_mobs(dt);
+        self.update_colossi(dt);
         self.update_booms(dt);
         self.update_projectiles(dt);
         if !self.player.fly && self.player.dodge_t <= 0.0 && self.player.on_ground && self.player.hp < hp_max(self.player.lvl) && self.time - self.player.last_hurt_t > 4.0 {
@@ -2604,6 +2609,46 @@ impl Game {
         });
     }
 
+    // -----------------------------------------------------------------------
+    // Colossi: the three giant roamers of the HTML world
+    // -----------------------------------------------------------------------
+
+    fn update_colossi(&mut self, dt: f32) {
+        let t = self.time;
+        let pp = self.player.pos;
+        for d in colossi::defs_near(pp.x, pp.z) {
+            if self.colossi.iter().any(|c| c.def.key == d.key) {
+                continue;
+            }
+            let p = colossi::pose(&d, t + colossi::t0_of(&d));
+            let dist = ((p.x - pp.x).powi(2) + (p.z - pp.z).powi(2)).sqrt();
+            if dist < d.spawn_range() {
+                self.colossi.push(Colossus::new(d));
+            }
+        }
+        let mut rng = self.rng;
+        let mut out: Vec<(Colossus, colossi::Fx)> = Vec::with_capacity(self.colossi.len());
+        for mut c in self.colossi.drain(..) {
+            let fx = colossi::step(&mut c, t, dt, pp.x, pp.y, pp.z, &mut || rng.f());
+            out.push((c, fx));
+        }
+        self.rng = rng;
+        for (c, fx) in out {
+            if fx.roar.is_some() {
+                self.shake = self.shake.max(fx.shake);
+            }
+            if let Some((pos, v)) = fx.dust {
+                let n = (6.0 + 12.0 * v) as usize;
+                self.burst(pos, n, [0.72, 0.66, 0.53, 0.9], 5.0, 1.0, 1.4 + v, 3.0, 2.2);
+                self.ring(pos.with_y(pos.y + 0.1), 1.0, 8.0 + 6.0 * v, 0.8, [0.85, 0.78, 0.62, 0.55]);
+            }
+            self.shake = self.shake.max(fx.shake);
+            if c.dist <= c.def.keep_range() {
+                self.colossi.push(c);
+            }
+        }
+    }
+
     fn update_projectiles(&mut self, dt: f32) {
         let pp = self.player.pos;
         let mut i = 0;
@@ -2799,7 +2844,7 @@ impl Game {
         }
         self.cam_pos = eye;
         self.cam_target = target;
-        self.proj = Mat4::perspective(62f32.to_radians(), aspect, 0.12, 900.0);
+        self.proj = Mat4::perspective(62f32.to_radians(), aspect, 0.12, 2600.0);
         self.view = Mat4::look_at(eye, target, V3::UP);
         self.view_proj = self.proj.mul(&self.view);
         let _ = dt;
