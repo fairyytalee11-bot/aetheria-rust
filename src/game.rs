@@ -490,6 +490,9 @@ pub struct Game {
     pub region_name: Option<String>,
     last_region: Option<String>,
     last_dungeon: Option<String>,
+    dungeon_active: bool,
+    dungeon_center: V2,
+    dungeon_boss: Option<usize>,
     pub quest: u8,
     pub quest_kills: u32,
     pub dawn_site: Site,
@@ -570,6 +573,9 @@ impl Game {
             region_name: None,
             last_region: None,
             last_dungeon: None,
+            dungeon_active: false,
+            dungeon_center: V2::default(),
+            dungeon_boss: None,
             quest: 0,
             quest_kills: 0,
             dawn_site: world::site_by_name("Dawnrest").expect("Dawnrest exists"),
@@ -628,6 +634,8 @@ impl Game {
         self.region_name = None;
         self.last_region = None;
         self.last_dungeon = None;
+        self.dungeon_active = false;
+        self.dungeon_boss = None;
         self.joy = V2::default();
         self.attack_hold = false;
         self.charge = None;
@@ -2126,6 +2134,29 @@ impl Game {
         }
 
         self.update_player(dt);
+        if self.dungeon_active {
+            let c = self.dungeon_center;
+            let p = &mut self.player;
+            p.pos.x = p.pos.x.clamp(c.x - 18.0, c.x + 18.0);
+            p.pos.z = p.pos.z.clamp(c.y - 18.0, c.y + 18.0);
+            // keep on terrain
+            let floor = world::floor_at(p.pos.x, p.pos.z);
+            if p.pos.y < floor { p.pos.y = floor; }
+            // check boss death
+            let boss_dead = match self.dungeon_boss {
+                Some(i) => i < self.enemies.len() && !self.enemies[i].alive,
+                None => true,
+            };
+            if boss_dead {
+                self.dungeon_active = false;
+                self.dungeon_boss = None;
+                self.player.gold += 200;
+                self.player.pots += 1;
+                self.banner("DUNGEON CLEARED", "GUARDIAN SLAIN".to_string());
+                self.toast("DUNGEON CLEARED: +200 GOLD");
+                if self.sound_on { crate::audio::play(crate::audio::Sound::Coin); }
+            }
+        }
         self.update_enemies(dt);
         self.update_mobs(dt);
         self.update_colossi(dt);
@@ -2188,6 +2219,8 @@ impl Game {
         self.region_name = None;
         self.last_region = None;
         self.last_dungeon = None;
+        self.dungeon_active = false;
+        self.dungeon_boss = None;
         self.banner("DAWNREST", "THE WAYSTONE CALLED YOU BACK");
         self.burst(self.player.pos + V3::new(0.0, 1.2, 0.0), 30, [0.55, 1.0, 0.9, 0.85], 5.0, 0.9, 0.25, -1.0, 1.5);
         self.toast("YOU LOST 15 PERCENT OF YOUR GOLD");
@@ -3026,7 +3059,11 @@ impl Game {
             wander_ang: 0.0,
             wander_move: false,
         };
+        let idx = self.enemies.len();
         self.enemies.push(e);
+        self.dungeon_active = true;
+        self.dungeon_center = V2::new(sx, sz);
+        self.dungeon_boss = Some(idx);
         self.banner("DUNGEON SEALED", "DEFEAT THE GUARDIAN".to_string());
         self.toast("DUNGEON GUARDIAN AWAKENS");
     }
