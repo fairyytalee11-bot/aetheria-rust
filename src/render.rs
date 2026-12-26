@@ -84,11 +84,13 @@ uniform vec3 u_cam_pos;
 varying vec3 v_norm;
 varying vec4 v_color;
 varying float v_dist;
+varying vec3 v_pos;
 void main() {
     gl_Position = u_mvp * vec4(a_pos, 1.0);
     v_norm = a_norm;
     v_color = a_color;
     v_dist = distance(a_pos, u_cam_pos);
+    v_pos = a_pos;
 }
 "#;
 
@@ -97,6 +99,7 @@ precision mediump float;
 varying vec3 v_norm;
 varying vec4 v_color;
 varying float v_dist;
+varying vec3 v_pos;
 uniform vec3 u_sun_dir;
 uniform vec3 u_sun_color;
 uniform vec3 u_ambient;
@@ -110,7 +113,10 @@ void main() {
         vec3 n = normalize(v_norm);
         float diff = max(dot(n, u_sun_dir), 0.0);
         float sky = 0.5 + 0.5 * n.y;
-        col = v_color.rgb * (u_ambient + u_sun_color * diff + vec3(0.06, 0.08, 0.12) * sky);
+        // subtle rim light for a more 3D look (matches HTML rigMat rim)
+        vec3 view = normalize(u_cam_pos - v_pos);
+        float rim = pow(1.0 - max(dot(n, view), 0.0), 2.5) * 0.18;
+        col = v_color.rgb * (u_ambient + u_sun_color * diff + vec3(0.06, 0.08, 0.12) * sky) + vec3(rim);
     }
     float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
     f = f * f * (3.0 - 2.0 * f);
