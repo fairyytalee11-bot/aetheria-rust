@@ -82,13 +82,31 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
     let (w, h) = (g.w, g.h);
     let s = ui::ui_scale(w, h);
 
+    // Pre-render wait: scrim, progress bar and seconds left.
+    if let Some(p) = &g.prerender {
+        ui.rect(0.0, 0.0, w, h, rgba(0x050912, 0.78));
+        let pw = (420.0 * s).min(w - 28.0);
+        let ph = 132.0 * s;
+        let px = (w - pw) * 0.5;
+        let py = (h - ph) * 0.5;
+        ui.panel(px, py, pw, ph, 16.0 * s);
+        ui.text_centered_shadow(w * 0.5, py + 20.0 * s, 18.0 * s, [1.0, 0.92, 0.70, 1.0], "BUILDING WORLD", true);
+        let sub = format!("PRE-RENDER TIME: UP TO {} S", p.total.round() as i32);
+        ui.text_centered(w * 0.5, py + 50.0 * s, 8.4 * s, MUTED, &sub);
+        let t = if p.total > 0.0 { 1.0 - (p.left / p.total).clamp(0.0, 1.0) } else { 1.0 };
+        ui.bar(px + 28.0 * s, py + 72.0 * s, pw - 56.0 * s, 12.0 * s, t, rgba(0xF3CD7C, 1.0), rgba(0xF3CD7C, 1.0));
+        let left = format!("{} S LEFT", p.left.max(0.0).ceil() as i32);
+        ui.text_centered(w * 0.5, py + 96.0 * s, 8.0 * s, TX, &left);
+        return;
+    }
+
     // Soft darkening at the top and bottom keeps the logo readable over bright skies.
     ui.gradient_rect(0.0, 0.0, w, h * 0.30, rgba(0x050912, 0.56), rgba(0x050912, 0.0));
     ui.gradient_rect(0.0, h * 0.62, w, h * 0.38, rgba(0x050912, 0.0), rgba(0x050912, 0.70));
 
     // Logo.
-    let tsize = (56.0 * s).min(w * 0.095).min(h * 0.17);
-    let ty = (h * 0.065).max(10.0 * s);
+    let tsize = (52.0 * s).min(w * 0.09).min(h * 0.155);
+    let ty = (h * 0.05).max(10.0 * s);
     let cx = w * 0.5;
     // faint glow layers
     for (dx, dy, a) in [(0.0, 2.5 * s, 0.20), (-1.5 * s, 0.0, 0.10), (1.5 * s, 0.0, 0.10)] {
@@ -150,6 +168,25 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
                 let label = format!("ISLES: {}", game::ISLES_NAMES[g.isles.min(2)]);
                 ui.text_centered(hit.cx(), hit.cy() - 4.6 * s, 8.6 * s, GOLD, &label);
             }
+            Btn::QualityLow | Btn::QualityMed | Btn::QualityHigh => {
+                let qi = match hit.btn {
+                    Btn::QualityLow => 0,
+                    Btn::QualityMed => 1,
+                    _ => 2,
+                };
+                let on = g.quality.min(2) == qi;
+                ui.glass_button(hit, r, on);
+                let col = if on { DARK } else { TX };
+                ui.text_centered(hit.cx(), hit.cy() - 4.6 * s, 9.0 * s, col, game::QUALITY_NAMES[qi]);
+            }
+            Btn::PrePrev => {
+                ui.glass_button(hit, r, false);
+                ui.text_centered(hit.cx(), hit.cy() - 7.5 * s, 14.0 * s, TX, "<");
+            }
+            Btn::PreNext => {
+                ui.glass_button(hit, r, false);
+                ui.text_centered(hit.cx(), hit.cy() - 7.5 * s, 14.0 * s, TX, ">");
+            }
             Btn::Create => {
                 ui.gold_button(hit, r);
                 let label = if g.has_save { "CREATE NEW WORLD" } else { "ENTER WORLD" };
@@ -172,8 +209,19 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
         ui.text_centered(mx, p.y + 30.0 * s, 6.8 * s, MUTED, "CHANGE SEED WITH < > OR RANDOM");
         let _ = (n, r);
     }
-    let cy = maxy + 9.0 * s;
-    ui.text_centered(cx, cy, 7.8 * s, MUTED, "TOUCH TO MOVE, LOOK, FIGHT AND FLY");
+    // Pre-render label between the arrow buttons.
+    let pp = hits.iter().find(|h| h.btn == Btn::PrePrev);
+    let pn = hits.iter().find(|h| h.btn == Btn::PreNext);
+    if let (Some(a), Some(b)) = (pp, pn) {
+        let mx = (a.x + a.w + b.x) * 0.5;
+        let label = format!("PRE-RENDER: {} S", g.pre_secs.clamp(game::PRE_MIN, game::PRE_MAX));
+        ui.text_centered(mx, a.y + 9.0 * s, 9.0 * s, TX, &label);
+    }
+    // The hint sits below the panel; skip it when the screen is too short.
+    let cy = maxy + 30.0 * s;
+    if cy + 9.0 * s < h - 26.0 * s {
+        ui.text_centered(cx, cy, 7.8 * s, MUTED, "TOUCH TO MOVE, LOOK, FIGHT AND FLY");
+    }
 
     // Footer.
     ui.text_centered(cx, h - 21.0 * s, 8.0 * s, white_a(0.72), "AETHERIA - NATIVE RUST EDITION");

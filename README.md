@@ -19,7 +19,9 @@ The APK is about 0.7 MB and is signed with a development key.
 1. Download `Aetheria-rust.apk` from the link above on an Android phone (Android 8.0 or newer, arm64).
 2. Allow installs from unknown sources for the browser or file manager you use.
 3. Open the APK and install it. The launcher name is **AETHERIA**.
-4. Tap **ENTER WORLD**. To keep a run, rest at a waystone or use **SAVE GAME** in the pause menu.
+4. Pick the graphics preset and pre-render time if you want, then tap **CREATE NEW WORLD**. The title screen
+   shows "BUILDING WORLD" for the pre-render time, then the world opens. To keep a run, rest at a waystone or
+   use **SAVE GAME** in the pause menu.
 
 The APK contains `arm64-v8a` for phones and `x86_64` for emulators and x86 tablets.
 The build uses the development signing key in `signing/aetheria-dev.keystore` (password `aetheria`), copied to
@@ -49,6 +51,12 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
   level-8 super skills at 70 MP. Tap NEXT SKILL to cycle the skills of the current element.
 - Title world setup: world size SMALL (radius 1400), MEDIUM (2800), BIG (5600) or INFINITE, and flying-island
   density LOW, MEDIUM or HIGH. Both options are stored in the save file.
+- Title graphics preset LOW, MED or HIGH (HTML `#sQ`) sets the chunk radius, fog distance, mob cap and particle
+  cap. HIGH uses the HTML values (`fogMul: 1.15`, `mobs: 90`). LOW and MED are adapted for the Rust renderer.
+  The preset is stored as the extra `gfx` key in the save file.
+- Title pre-render time (HTML `#sPre`): 5 to 90 seconds in steps of 5, default 15 s. Create and Continue show a
+  "BUILDING WORLD" bar and build chunks near Dawnrest for that time before they enter the world. The value is
+  stored in `world.pre`.
 - HTML goblin camps: 4 to 6 goblins per camp (Goblin Scout 48 HP, Goblin Brute 150 HP, Goblin Shaman 62 HP
   with ranged bolts), 90 second respawn. Wild scouts, brutes, shamans and gloom wisps also roam the world.
 - The 44 wild species from the HTML table: 20 land, 14 air and 10 water animals. Each has the HTML size, colors,
@@ -89,22 +97,24 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 - **No audio.** The original music and sound effects are not ported.
 - **Not a complete port yet.** `orig.html` is about 660 KB of Three.js code with many bespoke assets and scenes.
   The Rust version now uses the HTML element/skill registry, the HTML goblin camp rules, the 44 wild species,
-  the roaming colossi and the HTML JSON v2 save format, but dungeon bosses, the World Tree and dungeon system,
-  the title-screen graphics preset and the HTML models, animations and effects are not all ported.
-  Saves made by the HTML game load, but HTML-only fields such as `elixir`, `def` and `snd` are not used yet.
-  The title screen has world size and flying-island density selectors.
+  the roaming colossi, the HTML JSON v2 save format, the title graphics preset and the pre-render time, but
+  dungeon bosses, the World Tree and dungeon system, and the HTML models, animations and effects are not all
+  ported. Saves made by the HTML game load, but HTML-only fields such as `elixir`, `def` and `snd` are not
+  used yet.
 - Only touch is supported. There is no keyboard, gamepad or mouse mapping.
-- The only settings are in the pause menu (save, time of day, quit).
+- The title screen has the world size, flying-island density, graphics preset and pre-render time. The pause
+  menu has save, time of day and quit. There is no separate settings page.
 
 ## How it was checked
 
-- `cargo test --test gameplay` passes 11 host tests: world mesh validity; title, new world, joystick, jump and
+- `cargo test --test gameplay` passes 12 host tests: world mesh validity; title, new world, joystick, jump and
   flight; dialogue, quest accept, reward, waystone rest, save file round trip, pause and quit; combat, element
   switch, skill and potion; death returning to the waypoint; charge and super skills; goblin camp crews;
   joystick left/right matching the screen direction; title world size / isles options with JSON v2 save
-  round trip, legacy v1 text save load and HTML save load;
+  round trip, legacy v1 text save load and HTML save load; title graphics preset, pre-render time, the
+  pre-render wait and its save round trip;
   the wildlife registry, spawning, combat and aggression; and the colossi definitions, poses and spawning
-  (some checks share one test, so the test count is 11).
+  (some checks share one test, so the test count is 12).
 - `./build-android.sh` compiles both ABIs and produces a signed APK. `apksigner verify` reports valid v2 and v3
   signatures. `zipalign -c -P 16` passes. `aapt2 dump badging` shows the expected package, label, icon,
   SDK levels, GLES 2.0 feature and both native ABIs.

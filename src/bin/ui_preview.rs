@@ -120,11 +120,21 @@ fn main() {
     let mut sky = UiBatch::new();
     let mut ui_batch = UiBatch::new();
     match state {
-        "title" | "title_save" => {
-            if state == "title_save" {
+        "title" | "title_save" | "title_prerender" => {
+            if state == "title_save" || state == "title_prerender" {
                 g.has_save = true;
             }
             g.update(0.06);
+            if state == "title_prerender" {
+                g.update(0.06);
+                if let Some(hit) = ui::title_buttons(g.w, g.h, g.has_save).into_iter().find(|h| h.btn == ui::Btn::Create) {
+                    g.pointer_down(1, hit.cx(), hit.cy());
+                    g.pointer_up(1);
+                }
+                for _ in 0..180 {
+                    g.update(1.0 / 60.0);
+                }
+            }
         }
         _ => {
             g.set_title_seed(3);

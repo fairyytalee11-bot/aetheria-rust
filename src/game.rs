@@ -15,7 +15,22 @@ pub const ISLES_DENSITY: [f32; 3] = [0.42, 0.62, 0.86];
 /// World setup names stored in the save file (same strings as the HTML game).
 pub const WORLD_SIZE_KEYS: [&str; 4] = ["small", "medium", "big", "infinite"];
 pub const ISLES_KEYS: [&str; 3] = ["low", "med", "high"];
-const SAVE_PRE_SECS: i32 = 15;
+/// Title-screen graphics preset (HTML `#sQ`): LOW / MED / HIGH.
+pub const QUALITY_NAMES: [&str; 3] = ["LOW", "MED", "HIGH"];
+pub const QUALITY_KEYS: [&str; 3] = ["low", "med", "high"];
+/// Limits per preset: chunk radius, fog scale, mob cap and particle cap.
+/// HIGH uses the HTML values `fogMul: 1.15` and `mobs: 90`. LOW and MED are
+/// adapted for the Rust renderer.
+pub const QUALITY_CHUNK_RADIUS: [i32; 3] = [3, 4, 5];
+pub const QUALITY_FOG_MUL: [f32; 3] = [0.85, 1.0, 1.15];
+pub const QUALITY_MOBS: [usize; 3] = [45, 70, 90];
+pub const QUALITY_PARTICLES: [usize; 3] = [260, 340, 420];
+/// Title-screen pre-render time (HTML `#sPre`): 5 to 90 s in steps of 5.
+pub const PRE_MIN: i32 = 5;
+pub const PRE_MAX: i32 = 90;
+pub const PRE_STEP: i32 = 5;
+pub const DEFAULT_PRE_SECS: i32 = 15;
+pub const DEFAULT_QUALITY: usize = 1;
 pub const RANKS: [&str; 6] = ["E", "D", "C", "B", "A", "S"];
 pub const QUEST_GOAL: u32 = 5;
 
@@ -360,6 +375,19 @@ pub struct SaveData {
     pub tod: f32,
     pub quest: u8,
     pub qkills: u32,
+    /// Graphics preset (0 LOW, 1 MED, 2 HIGH). Stored as the extra `gfx` key.
+    pub quality: usize,
+    /// Pre-render time in seconds (HTML `world.pre`).
+    pub pre_secs: i32,
+}
+
+/// Title-screen pre-render wait before the world starts.
+#[derive(Clone, Copy, Debug)]
+pub struct Prerender {
+    /// True when the wait ends with Continue, false for Create.
+    pub cont: bool,
+    pub left: f32,
+    pub total: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -393,6 +421,9 @@ pub struct Game {
     pub seed_input: u32,
     pub world_size: usize,
     pub isles: usize,
+    pub quality: usize,
+    pub pre_secs: i32,
+    pub prerender: Option<Prerender>,
     pub world_generation: u64,
     pub has_save: bool,
     save_path: Option<std::path::PathBuf>,
@@ -466,6 +497,9 @@ impl Game {
             seed_input: 0,
             world_size: 3,
             isles: 1,
+            quality: DEFAULT_QUALITY,
+            pre_secs: DEFAULT_PRE_SECS,
+            prerender: None,
             world_generation: 0,
             has_save: false,
             save_path,
@@ -607,6 +641,9 @@ impl Game {
         let Some(s) = self.pending_save.clone() else { return };
         self.world_size = s.world_size.min(3);
         self.isles = s.isles.min(2);
+        self.quality = s.quality.min(2);
+        self.pre_secs = s.pre_secs.clamp(PRE_MIN, PRE_MAX);
+        self.prerender = None;
         self.install_world(s.seed);
         self.player = Player::default();
         self.player.lvl = s.lvl.clamp(1, MAXLV);
@@ -648,12 +685,14 @@ impl Game {
             .unwrap_or(0);
         let size = WORLD_SIZE_KEYS[self.world_size.min(3)];
         let isles = ISLES_KEYS[self.isles.min(2)];
+        let gfx = QUALITY_KEYS[self.quality.min(2)];
+        let pre = self.pre_secs.clamp(PRE_MIN, PRE_MAX);
         format!(
-            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"el\":{},\"skill\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"tod\":{:.4},\"q\":{},\"qkills\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"t\":{}}}",
+            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"el\":{},\"skill\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"tod\":{:.4},\"q\":{},\"qkills\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"gfx\":\"{}\",\"t\":{}}}",
             p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.el, p.skill,
             p.pos.x, p.pos.y, p.pos.z, if p.fly { "true" } else { "false" },
             p.yaw, self.cam_yaw, self.cam_pitch, self.time_of_day, self.quest, self.quest_kills,
-            self.seed_input, self.seed_input, size, isles, SAVE_PRE_SECS, t
+            self.seed_input, self.seed_input, size, isles, pre, gfx, t
         )
     }
 
@@ -723,7 +762,7 @@ impl Game {
 
     fn burst(&mut self, pos: V3, count: usize, color: [f32; 4], speed: f32, life: f32, size: f32, gravity: f32, up: f32) {
         for _ in 0..count {
-            if self.particles.len() >= 420 {
+            if self.particles.len() >= self.particle_cap() {
                 break;
             }
             let a = self.rng.range(0.0, std::f32::consts::TAU);
@@ -783,6 +822,10 @@ impl Game {
         let (w, h) = (self.w, self.h);
         match self.screen {
             Screen::Title => {
+                // The pre-render wait blocks title buttons.
+                if self.prerender.is_some() {
+                    return;
+                }
                 let hits = ui::title_buttons(w, h, self.has_save);
                 for hit in hits {
                     if hit.contains(x, y) {
@@ -1016,9 +1059,49 @@ impl Game {
         self.screen = Screen::Playing;
     }
 
+    pub fn fog_mul(&self) -> f32 {
+        QUALITY_FOG_MUL[self.quality.min(2)]
+    }
+    pub fn chunk_radius(&self) -> i32 {
+        QUALITY_CHUNK_RADIUS[self.quality.min(2)]
+    }
+    pub fn mob_cap(&self) -> usize {
+        QUALITY_MOBS[self.quality.min(2)]
+    }
+    pub fn particle_cap(&self) -> usize {
+        QUALITY_PARTICLES[self.quality.min(2)]
+    }
+
+    fn set_quality(&mut self, q: usize) {
+        self.quality = q.min(2);
+        self.toast(format!("GRAPHICS: {}", QUALITY_NAMES[self.quality]));
+    }
+
+    fn step_pre(&mut self, dir: i32) {
+        let count = (PRE_MAX - PRE_MIN) / PRE_STEP + 1;
+        let n = (self.pre_secs - PRE_MIN) / PRE_STEP;
+        let n = (n + dir).rem_euclid(count);
+        self.pre_secs = PRE_MIN + n * PRE_STEP;
+        self.toast(format!("PRE-RENDER TIME: {} S", self.pre_secs));
+    }
+
+    /// Start the pre-render wait, then create or continue the world.
+    fn begin_entry(&mut self, cont: bool) {
+        if cont && self.pending_save.is_none() {
+            return;
+        }
+        let total = self.pre_secs.clamp(PRE_MIN, PRE_MAX) as f32;
+        self.prerender = Some(Prerender { cont, left: total, total });
+    }
+
     fn title_action(&mut self, btn: Btn) {
         match btn {
-            Btn::Continue => self.continue_game(),
+            Btn::Continue => self.begin_entry(true),
+            Btn::QualityLow => self.set_quality(0),
+            Btn::QualityMed => self.set_quality(1),
+            Btn::QualityHigh => self.set_quality(2),
+            Btn::PrePrev => self.step_pre(-1),
+            Btn::PreNext => self.step_pre(1),
             Btn::SeedPrev => {
                 let n = if self.seed_input == 0 { 9 } else { self.seed_input - 1 };
                 self.set_title_seed(n);
@@ -1046,7 +1129,7 @@ impl Game {
                 self.install_world(seed);
                 self.player = Player::default();
             }
-            Btn::Create => self.start_new_world(),
+            Btn::Create => self.begin_entry(false),
             _ => {}
         }
     }
@@ -1889,6 +1972,21 @@ impl Game {
         let cz = self.dawn_site.z;
         let ty = world::height_at(cx, cz) + 6.5;
         self.update_title_camera(cx, ty, cz);
+        let mut finish: Option<bool> = None;
+        if let Some(p) = &mut self.prerender {
+            p.left -= dt;
+            if p.left <= 0.0 {
+                finish = Some(p.cont);
+            }
+        }
+        if let Some(cont) = finish {
+            self.prerender = None;
+            if cont {
+                self.continue_game();
+            } else {
+                self.start_new_world();
+            }
+        }
     }
 
     fn update_title_camera(&mut self, cx: f32, ty: f32, cz: f32) {
@@ -2568,12 +2666,12 @@ impl Game {
     }
 
     fn mob_manage(&mut self, dt: f32) {
-        const MAX_MOBS: usize = 60;
+        let max_mobs = self.mob_cap();
         let pp = self.player.pos;
         self.mob_spawn_t -= dt;
         let mut rng = self.rng;
         let mut tries = 0;
-        while self.mobs.len() < MAX_MOBS && self.mob_spawn_t <= 0.0 && tries < 3 {
+        while self.mobs.len() < max_mobs && self.mob_spawn_t <= 0.0 && tries < 3 {
             tries += 1;
             let a = rng.f() * std::f32::consts::TAU;
             let d = 35.0 + rng.f() * 95.0;
@@ -2613,12 +2711,13 @@ impl Game {
         }
         self.rng = rng;
         let len = self.mobs.len();
+        let lod = 170.0 * self.fog_mul();
         self.mobs.retain(|m| {
             let d = (m.pos.x - pp.x).hypot(m.pos.z - pp.z);
             let big = m.sp().size > 3.0;
-            let far = d > 170.0 + if big { 100.0 } else { 0.0 };
+            let far = d > lod + if big { 100.0 } else { 0.0 };
             let gone = !m.alive && m.death_t > 1.2;
-            let crowded = len > MAX_MOBS + 6 && d > 110.0;
+            let crowded = len > max_mobs + 6 && d > 110.0;
             !(far || gone || crowded)
         });
     }
@@ -2939,6 +3038,8 @@ fn parse_save_v1(raw: &str) -> Option<SaveData> {
     // Saves before 1.0.4 had no world options: use infinite world and medium isles.
     s.world_size = 3;
     s.isles = 1;
+    s.quality = DEFAULT_QUALITY;
+    s.pre_secs = DEFAULT_PRE_SECS;
     let mut version = 0;
     let mut has_lvl = false;
     for line in raw.lines() {
@@ -3201,6 +3302,8 @@ fn parse_save_json(raw: &str) -> Option<SaveData> {
     // Saves with no world setup use infinite world and medium isles.
     s.world_size = 3;
     s.isles = 1;
+    s.quality = DEFAULT_QUALITY;
+    s.pre_secs = DEFAULT_PRE_SECS;
     s.lvl = lvl.trunc() as i32;
     if s.lvl < 1 || s.lvl > MAXLV {
         return None;
@@ -3223,6 +3326,14 @@ fn parse_save_json(raw: &str) -> Option<SaveData> {
     s.tod = n("tod").unwrap_or(0.42) as f32;
     s.quest = n("q").unwrap_or(0.0).clamp(0.0, 255.0) as u8;
     s.qkills = n("qkills").unwrap_or(0.0).max(0.0) as u32;
+    if let Some(q) = v.get("gfx") {
+        s.quality = match q.str() {
+            Some("low") => 0,
+            Some("med") | Some("medium") => 1,
+            Some("high") => 2,
+            _ => q.num().map(|x| x.clamp(0.0, 2.0) as usize).unwrap_or(DEFAULT_QUALITY),
+        };
+    }
     if let Some(w) = v.get("world") {
         if let Some(seed) = w.get("seedNum").and_then(JVal::num) {
             s.seed = seed.max(0.0) as u32;
@@ -3245,6 +3356,10 @@ fn parse_save_json(raw: &str) -> Option<SaveData> {
                 Some("high") => 2,
                 _ => isles.num().map(|x| x.clamp(0.0, 2.0) as usize).unwrap_or(1),
             };
+        }
+        if let Some(pre) = w.get("pre").and_then(JVal::num) {
+            let step = ((pre / PRE_STEP as f64).round() as i32) * PRE_STEP;
+            s.pre_secs = step.clamp(PRE_MIN, PRE_MAX);
         }
     }
     Some(s)

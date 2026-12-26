@@ -20,6 +20,11 @@ pub enum Btn {
     SeedRandom,
     WorldSize,
     Isles,
+    QualityLow,
+    QualityMed,
+    QualityHigh,
+    PrePrev,
+    PreNext,
     Create,
     Pause,
     Resume,
@@ -129,22 +134,34 @@ pub fn title_buttons(w: f32, h: f32, has_save: bool) -> Vec<Hit> {
     let s = ui_scale(w, h);
     let pw = (440.0 * s).min(w - 24.0);
     let px = (w - pw) * 0.5;
-    let mut y = (h * 0.36).max(96.0 * s);
+    let mut y = (h * 0.30).max(124.0 * s);
     let mut v = Vec::new();
     if has_save {
-        v.push(Hit { btn: Btn::Continue, x: px, y, w: pw, h: 46.0 * s });
-        y += 54.0 * s;
+        v.push(Hit { btn: Btn::Continue, x: px, y, w: pw, h: 36.0 * s });
+        y += 40.0 * s;
     }
-    let bw = 46.0 * s;
-    v.push(Hit { btn: Btn::SeedPrev, x: px, y, w: bw, h: 42.0 * s });
-    v.push(Hit { btn: Btn::SeedNext, x: px + pw - bw, y, w: bw, h: 42.0 * s });
-    v.push(Hit { btn: Btn::SeedRandom, x: px + pw - bw - 8.0 * s - 92.0 * s, y, w: 92.0 * s, h: 42.0 * s });
-    y += 52.0 * s;
-    let half = (pw - 8.0 * s) * 0.5;
-    v.push(Hit { btn: Btn::WorldSize, x: px, y, w: half, h: 40.0 * s });
-    v.push(Hit { btn: Btn::Isles, x: px + half + 8.0 * s, y, w: half, h: 40.0 * s });
-    y += 44.0 * s;
-    v.push(Hit { btn: Btn::Create, x: px, y, w: pw, h: 50.0 * s });
+    let bw = 42.0 * s;
+    v.push(Hit { btn: Btn::SeedPrev, x: px, y, w: bw, h: 36.0 * s });
+    v.push(Hit { btn: Btn::SeedNext, x: px + pw - bw, y, w: bw, h: 36.0 * s });
+    v.push(Hit { btn: Btn::SeedRandom, x: px + pw - bw - 6.0 * s - 84.0 * s, y, w: 84.0 * s, h: 36.0 * s });
+    y += 40.0 * s;
+    let half = (pw - 6.0 * s) * 0.5;
+    v.push(Hit { btn: Btn::WorldSize, x: px, y, w: half, h: 32.0 * s });
+    v.push(Hit { btn: Btn::Isles, x: px + half + 6.0 * s, y, w: half, h: 32.0 * s });
+    y += 36.0 * s;
+    // Graphics preset: LOW / MED / HIGH segments in one row (HTML #sQ).
+    let gap = 4.0 * s;
+    let seg = (pw - 2.0 * gap) / 3.0;
+    for (i, btn) in [Btn::QualityLow, Btn::QualityMed, Btn::QualityHigh].into_iter().enumerate() {
+        v.push(Hit { btn, x: px + i as f32 * (seg + gap), y, w: seg, h: 30.0 * s });
+    }
+    y += 34.0 * s;
+    // Pre-render time: < value > (HTML #sPre, 5 to 90 s).
+    let pb = 40.0 * s;
+    v.push(Hit { btn: Btn::PrePrev, x: px, y, w: pb, h: 30.0 * s });
+    v.push(Hit { btn: Btn::PreNext, x: px + pw - pb, y, w: pb, h: 30.0 * s });
+    y += 34.0 * s;
+    v.push(Hit { btn: Btn::Create, x: px, y, w: pw, h: 42.0 * s });
     v
 }
 

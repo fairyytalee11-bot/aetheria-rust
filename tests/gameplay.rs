@@ -90,6 +90,9 @@ fn title_starts_world_and_controls_move_jump_fly() {
     assert!((site.x - 30.0).abs() < 0.01 && (site.z - 10.0).abs() < 0.01, "wrong Dawnrest chosen: {site:?}");
 
     tap(&mut g, Btn::Create);
+    assert_eq!(g.screen, Screen::Title, "pre-render keeps the title screen");
+    assert!(g.prerender.is_some(), "pre-render wait did not start");
+    step(&mut g, 16.0);
     assert_eq!(g.screen, Screen::Playing);
     let spawn = g.player.pos;
     assert!((spawn.x - g.spawn.x).abs() < 0.5 && (spawn.z - g.spawn.z).abs() < 0.5);
@@ -201,6 +204,7 @@ fn quest_dialogue_reward_rest_save_load_and_pause() {
     assert!(g2.has_save);
     assert!(ui::title_buttons(W, H, g2.has_save).iter().any(|h| h.btn == Btn::Continue));
     tap(&mut g2, Btn::Continue);
+    step(&mut g2, 16.0);
     assert_eq!(g2.screen, Screen::Playing);
     assert_eq!(g2.seed_input, 7);
     assert_eq!(g2.player.gold, expect_gold.max(saved_gold));
@@ -410,11 +414,73 @@ fn title_world_size_and_isles_cycle_and_save() {
     assert_eq!(hd.el, 2);
     assert_eq!(hd.skill, 1);
     assert_eq!(hd.quest, 1);
+    assert_eq!(hd.pre_secs, 30, "HTML world.pre is kept");
+    assert_eq!(hd.quality, 1, "an HTML save with no gfx key uses MED");
     assert!((hd.x + 12.5).abs() < 0.01 && (hd.z - 33.25).abs() < 0.01);
     // Broken or wrong-version JSON is rejected.
     assert!(aetheria::game::parse_save("{\"v\":1,\"lvl\":2}").is_none());
     assert!(aetheria::game::parse_save("{\"v\":2").is_none());
     assert!(aetheria::game::parse_save("{\"v\":2,\"lvl\":99}").is_none());
+}
+
+#[test]
+fn title_graphics_preset_and_prerender() {
+    let mut g = game();
+    assert_eq!(g.quality, 1, "default graphics preset is MED");
+    assert_eq!(g.pre_secs, 15, "default pre-render time is 15 s");
+    assert!((g.fog_mul() - 1.0).abs() < 1e-6);
+    assert_eq!((g.chunk_radius(), g.mob_cap(), g.particle_cap()), (4, 70, 340));
+
+    tap(&mut g, Btn::QualityLow);
+    assert_eq!(g.quality, 0);
+    assert!((g.fog_mul() - 0.85).abs() < 1e-6);
+    assert_eq!((g.chunk_radius(), g.mob_cap(), g.particle_cap()), (3, 45, 260));
+    tap(&mut g, Btn::QualityHigh);
+    assert_eq!(g.quality, 2);
+    assert!((g.fog_mul() - 1.15).abs() < 1e-6, "HIGH fog scale must match the HTML 1.15");
+    assert_eq!((g.chunk_radius(), g.mob_cap(), g.particle_cap()), (5, 90, 420));
+
+    // Pre-render time steps by 5 s in 5..=90 and wraps at both ends.
+    tap(&mut g, Btn::PreNext);
+    assert_eq!(g.pre_secs, 20);
+    tap(&mut g, Btn::PrePrev);
+    assert_eq!(g.pre_secs, 15);
+    for _ in 0..2 {
+        tap(&mut g, Btn::PrePrev);
+    }
+    assert_eq!(g.pre_secs, 5, "pre-render time cannot go below 5 s");
+    tap(&mut g, Btn::PrePrev);
+    assert_eq!(g.pre_secs, 90, "pre-render time wraps to 90 s");
+    tap(&mut g, Btn::PreNext);
+    assert_eq!(g.pre_secs, 5);
+    tap(&mut g, Btn::PreNext);
+    assert_eq!(g.pre_secs, 10);
+
+    // The preset and the pre-render time survive a save round trip.
+    g.start_new_world();
+    let raw = g.save_string();
+    assert!(raw.contains("\"pre\":10") && raw.contains("\"gfx\":\"high\""), "settings missing: {raw}");
+    let d = aetheria::game::parse_save(&raw).expect("save should parse");
+    assert_eq!(d.pre_secs, 10);
+    assert_eq!(d.quality, 2);
+
+    // Create waits for the pre-render time, then enters the world.
+    let mut g2 = game();
+    tap(&mut g2, Btn::Create);
+    step(&mut g2, 14.5);
+    assert_eq!(g2.screen, Screen::Title, "entered before the 15 s pre-render time");
+    step(&mut g2, 1.0);
+    assert_eq!(g2.screen, Screen::Playing);
+    assert!(g2.prerender.is_none());
+
+    // Title buttons are blocked during the wait.
+    let mut g3 = game();
+    tap(&mut g3, Btn::Create);
+    step(&mut g3, 5.0);
+    tap(&mut g3, Btn::SeedNext);
+    assert_eq!(g3.seed_input, 0, "title buttons must be blocked during pre-render");
+    step(&mut g3, 10.5);
+    assert_eq!(g3.screen, Screen::Playing);
 }
 
 #[test]

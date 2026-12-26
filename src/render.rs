@@ -272,11 +272,11 @@ impl Renderer {
         let focus = g.focus_point();
         let pcx = (focus.x / world::CHUNK).floor() as i32;
         let pcz = (focus.z / world::CHUNK).floor() as i32;
-        const R: i32 = 4;
+        let r = g.chunk_radius().clamp(2, 6);
         let mut missing: Vec<(i32, i32, i32)> = Vec::new();
-        for dz in -R..=R {
-            for dx in -R..=R {
-                if dx * dx + dz * dz > R * R + 3 {
+        for dz in -r..=r {
+            for dx in -r..=r {
+                if dx * dx + dz * dz > r * r + 3 {
                     continue;
                 }
                 let key = (pcx + dx, pcz + dz);
@@ -286,7 +286,8 @@ impl Renderer {
             }
         }
         missing.sort_unstable();
-        let quota = if self.chunks.is_empty() { 30 } else { 3 };
+        // Build faster during the title pre-render wait.
+        let quota = if g.prerender.is_some() { 10 } else if self.chunks.is_empty() { 30 } else { 3 };
         for (d2, cx, cz) in missing.into_iter().take(quota) {
             let mesh = world::build_chunk(cx, cz);
             if mesh.verts.is_empty() || mesh.idx.is_empty() {
@@ -306,7 +307,7 @@ impl Renderer {
             let _ = d2;
         }
         // Unload distant chunks.
-        let keep = R + 1;
+        let keep = r + 1;
         let mut drop_keys = Vec::new();
         for &(cx, cz) in self.chunks.keys() {
             if (cx - pcx).abs() > keep || (cz - pcz).abs() > keep {
@@ -387,7 +388,8 @@ impl Renderer {
             glUniform3f(self.u_sun_color, pal.sun_color[0], pal.sun_color[1], pal.sun_color[2]);
             glUniform3f(self.u_ambient, pal.ambient[0], pal.ambient[1], pal.ambient[2]);
             glUniform3f(self.u_fog_color, pal.fog[0], pal.fog[1], pal.fog[2]);
-            glUniform2f(self.u_fog, 120.0, 270.0);
+            let fm = g.fog_mul();
+            glUniform2f(self.u_fog, 120.0 * fm, 270.0 * fm);
             glUniform3f(self.u_cam_pos, g.cam_pos.x, g.cam_pos.y, g.cam_pos.z);
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
@@ -417,7 +419,7 @@ impl Renderer {
                 glBufferData(GL_ARRAY_BUFFER, distant_verts.len() as isize * vt_size, distant_verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
                 self.set_world_attribs();
                 glDrawArrays(GL_TRIANGLES, 0, distant_verts.len() as i32);
-                glUniform2f(self.u_fog, 120.0, 270.0);
+                glUniform2f(self.u_fog, 120.0 * fm, 270.0 * fm);
             }
 
             // ---- transparent geometry: water, shadows, rings, particles, glows ----
