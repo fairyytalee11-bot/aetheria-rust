@@ -81,18 +81,16 @@ attribute vec3 a_norm;
 attribute vec4 a_color;
 uniform mat4 u_mvp;
 uniform vec3 u_cam_pos;
-uniform vec3 u_offset;
 varying vec3 v_norm;
 varying vec4 v_color;
 varying float v_dist;
 varying vec3 v_pos;
 void main() {
-    vec3 wpos = a_pos + u_offset;
-    gl_Position = u_mvp * vec4(wpos, 1.0);
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
     v_norm = a_norm;
     v_color = a_color;
-    v_dist = distance(wpos, u_cam_pos);
-    v_pos = wpos;
+    v_dist = distance(a_pos, u_cam_pos);
+    v_pos = a_pos;
 }
 "#;
 
@@ -208,7 +206,6 @@ pub struct Renderer {
     u_fog_color: i32,
     u_fog: i32,
     u_cam_pos: i32,
-    u_offset: i32,
     u_screen: i32,
     dyn_vbo: u32,
     ui_vbo: u32,
@@ -219,8 +216,6 @@ pub struct Renderer {
     alpha: Vec<WorldVertex>,
     distant: Vec<WorldVertex>,
     ui_batch: UiBatch,
-    sky_sphere: Vec<WorldVertex>,
-    sky_key: i64,
 }
 
 impl Renderer {
@@ -252,7 +247,6 @@ impl Renderer {
                 u_fog_color: glGetUniformLocation(world_prog, cstr("u_fog_color\0")),
                 u_fog: glGetUniformLocation(world_prog, cstr("u_fog\0")),
                 u_cam_pos: glGetUniformLocation(world_prog, cstr("u_cam_pos\0")),
-                u_offset: glGetUniformLocation(world_prog, cstr("u_offset\0")),
                 u_screen: glGetUniformLocation(ui_prog, cstr("u_screen\0")),
                 dyn_vbo,
                 ui_vbo,
@@ -263,8 +257,6 @@ impl Renderer {
                 alpha: Vec::with_capacity(8_000),
                 distant: Vec::with_capacity(8_000),
                 ui_batch: UiBatch::new(),
-                sky_sphere: Vec::with_capacity(4096),
-                sky_key: -1,
             })
         }
     }
@@ -368,17 +360,6 @@ impl Renderer {
         }
     }
 
-    fn ensure_sky_sphere(&mut self, g: &Game) {
-        // Cache the sky sphere mesh; only rebuild when the sky colours or time change.
-        let key = ((g.time_of_day * 1000.0) as i64) * 1000 + (g.time * 2.0) as i64;
-        if self.sky_key == key && !self.sky_sphere.is_empty() {
-            return;
-        }
-        self.sky_sphere.clear();
-        build_sky_sphere(&mut self.sky_sphere, g);
-        self.sky_key = key;
-    }
-
     pub fn render(&mut self, g: &Game, w: i32, h: i32) {
         if w <= 1 || h <= 1 {
             return;
@@ -417,26 +398,10 @@ impl Renderer {
             let fm = g.fog_mul();
             glUniform2f(self.u_fog, 120.0 * fm, 270.0 * fm);
             glUniform3f(self.u_cam_pos, g.cam_pos.x, g.cam_pos.y, g.cam_pos.z);
-            glUniform3f(self.u_offset, 0.0, 0.0, 0.0);
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
             glDepthMask(1);
             glDisable(GL_BLEND);
-
-            // ---- sky sphere (3D dome, baked colours, drawn behind everything) ----
-            self.ensure_sky_sphere(g);
-            if !self.sky_sphere.is_empty() {
-                glUniform3f(self.u_offset, g.cam_pos.x, g.cam_pos.y, g.cam_pos.z);
-                glDisable(GL_DEPTH_TEST);
-                glDepthMask(0);
-                glBindBuffer(GL_ARRAY_BUFFER, self.dyn_vbo);
-                glBufferData(GL_ARRAY_BUFFER, self.sky_sphere.len() as isize * vt_size, self.sky_sphere.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
-                self.set_world_attribs();
-                glDrawArrays(GL_TRIANGLES, 0, self.sky_sphere.len() as i32);
-                glEnable(GL_DEPTH_TEST);
-                glDepthMask(1);
-                glUniform3f(self.u_offset, 0.0, 0.0, 0.0);
-            }
 
             // ---- static chunks ----
             for c in self.chunks.values() {
@@ -1490,98 +1455,6 @@ fn build_leviathan(mb: &mut MeshBuilder, c: &colossi::Colossus, time: f32) {
             }
             if i % 2 == 0 {
                 ell(mb, V3::new(0.0, -4.5, 0.0), V3::new(1.2, 1.2, 1.2), glow);
-            }
-        }
-    }
-}
-
-fn build_sky_sphere(out: &mut Vec<WorldVertex>, g: &Game) {
-    // A large inverted sphere centred on the camera, vertex-coloured like the HTML sky dome.
-    let pal = &g.sky;
-    let center = V3::ZERO;
-    let radius = 420.0f32;
-    let segs_lon = 32;
-    let segs_lat = 16;
-    let sun_dir = pal.sun_dir;
-    let star_a = pal.star_alpha;
-    // zenith/horizon/fog colours
-    let zenith = pal.top;
-    let horizon = pal.horizon;
-    let fogc = pal.fog;
-    let sun_color = pal.sun_color;
-    for lat in 0..segs_lat {
-        let t0 = lat as f32 / segs_lat as f32;
-        let t1 = (lat + 1) as f32 / segs_lat as f32;
-        let p0 = (t0 * std::f32::consts::PI) - std::f32::consts::FRAC_PI_2;
-        let p1 = (t1 * std::f32::consts::PI) - std::f32::consts::FRAC_PI_2;
-        for lon in 0..segs_lon {
-            let l0 = lon as f32 / segs_lon as f32 * std::f32::consts::TAU;
-            let l1 = (lon + 1) as f32 / segs_lon as f32 * std::f32::consts::TAU;
-            // four corners
-            let corners = [(l0, p0), (l1, p0), (l1, p1), (l0, p1)];
-            let pts: Vec<V3> = corners
-                .iter()
-                .map(|(l, p)| {
-                    V3::new(
-                        center.x + radius * p.cos() * l.cos(),
-                        center.y + radius * p.sin(),
-                        center.z + radius * p.cos() * l.sin(),
-                    )
-                })
-                .collect();
-            // vertex color per corner based on height fraction h in [0,1] (0=horizon, 1=zenith)
-            let col_for = |pt: V3| -> [f32; 4] {
-                let dir = (pt - center).norm();
-                let h = dir.y.clamp(-1.0, 1.0);
-                let up = h.clamp(0.0, 1.0);
-                // base gradient: zenith at top, horizon at 0, fog below
-                let mut col = if h >= 0.0 {
-                    [
-                        lerp(horizon[0], zenith[0], up.powf(0.5)),
-                        lerp(horizon[1], zenith[1], up.powf(0.5)),
-                        lerp(horizon[2], zenith[2], up.powf(0.5)),
-                    ]
-                } else {
-                    let t = (-h).clamp(0.0, 1.0);
-                    [
-                        lerp(horizon[0], fogc[0], t),
-                        lerp(horizon[1], fogc[1], t),
-                        lerp(horizon[2], fogc[2], t),
-                    ]
-                };
-                // sun glow
-                let sd = dir.dot(sun_dir).max(0.0);
-                col[0] += sun_color[0] * (sd.powf(6.0) * 0.3 + sd.powf(160.0) * 1.6 + sd.powf(3500.0) * 16.0);
-                col[1] += sun_color[1] * (sd.powf(6.0) * 0.3 + sd.powf(160.0) * 1.6 + sd.powf(3500.0) * 16.0);
-                col[2] += sun_color[2] * (sd.powf(6.0) * 0.3 + sd.powf(160.0) * 1.6 + sd.powf(3500.0) * 16.0);
-                // moon glow at night
-                let md = dir.dot(sun_dir * -1.0).max(0.0);
-                let night = star_a;
-                col[0] += 0.75 * md.powf(1500.0) * 9.0 * night;
-                col[1] += 0.85 * md.powf(1500.0) * 9.0 * night;
-                col[2] += 1.0 * md.powf(1500.0) * 9.0 * night;
-                // stars
-                if star_a > 0.01 && h > 0.05 {
-                    // hash based on dir
-                    let q = (dir.x * 12.9898 + dir.y * 78.233 + dir.z * 37.719).sin() * 43758.5453;
-                    let rd = q.fract();
-                    if rd > 0.9965 {
-                        let tw = (g.time * 2.0 + rd * 60.0).sin() * 0.3 + 0.7;
-                        let s = (rd - 0.9965) * 285.0 * tw * star_a * (h * 3.0).clamp(0.0, 1.0);
-                        col[0] += s * 1.5;
-                        col[1] += s * 1.5;
-                        col[2] += s * 1.5;
-                    }
-                }
-                [col[0], col[1], col[2], 1.0]
-            };
-            let cs = [col_for(pts[0]), col_for(pts[1]), col_for(pts[2]), col_for(pts[3])];
-            let n = V3::ZERO; // sky sphere not lit by world light; color is baked
-            // two triangles
-            for tri in [(0usize, 1, 2), (0, 2, 3)] {
-                out.push(WorldVertex::new(pts[tri.0], n, cs[tri.0]));
-                out.push(WorldVertex::new(pts[tri.1], n, cs[tri.1]));
-                out.push(WorldVertex::new(pts[tri.2], n, cs[tri.2]));
             }
         }
     }
