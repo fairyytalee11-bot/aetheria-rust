@@ -489,6 +489,7 @@ pub struct Game {
     pub interact: Option<Interact>,
     pub region_name: Option<String>,
     last_region: Option<String>,
+    last_dungeon: Option<String>,
     pub quest: u8,
     pub quest_kills: u32,
     pub dawn_site: Site,
@@ -568,6 +569,7 @@ impl Game {
             interact: None,
             region_name: None,
             last_region: None,
+            last_dungeon: None,
             quest: 0,
             quest_kills: 0,
             dawn_site: world::site_by_name("Dawnrest").expect("Dawnrest exists"),
@@ -625,6 +627,7 @@ impl Game {
         self.dialogue_open = false;
         self.region_name = None;
         self.last_region = None;
+        self.last_dungeon = None;
         self.joy = V2::default();
         self.attack_hold = false;
         self.charge = None;
@@ -2178,6 +2181,7 @@ impl Game {
         }
         self.region_name = None;
         self.last_region = None;
+        self.last_dungeon = None;
         self.banner("DAWNREST", "THE WAYSTONE CALLED YOU BACK");
         self.burst(self.player.pos + V3::new(0.0, 1.2, 0.0), 30, [0.55, 1.0, 0.9, 0.85], 5.0, 0.9, 0.25, -1.0, 1.5);
         self.toast("YOU LOST 15 PERCENT OF YOUR GOLD");
@@ -2971,6 +2975,54 @@ impl Game {
         self.shake = damp(self.shake, 0.0, 9.0, dt);
     }
 
+    fn spawn_dungeon_boss(&mut self, name: String) {
+        // Spawn a guardian brute at the ruins center if none nearby.
+        let site = world::site_by_name(&name);
+        let (sx, sz) = match site {
+            Some(s) => (s.x, s.z),
+            None => return,
+        };
+        let nearby = self.enemies.iter().any(|e| e.alive && (e.pos.x - sx).hypot(e.pos.z - sz) < 60.0);
+        if nearby {
+            return;
+        }
+        let y = world::floor_at(sx, sz) + 0.05;
+        let hp = 150.0 * 3.0;
+        let e = Enemy {
+            key: (-1, -1),
+            kind: EKind::Brute,
+            pos: V3::new(sx, y, sz),
+            home: V2::new(sx, sz),
+            yaw: 0.0,
+            hp,
+            max_hp: hp,
+            lvl: 1,
+            radius: 0.80,
+            height: 1.7 * 1.25,
+            speed: 3.6,
+            dmg: 22.0 * 1.6,
+            xp: 45 * 4,
+            alive: true,
+            respawn: 0.0,
+            atk_cd: 0.0,
+            windup: 0.0,
+            attack_range: 3.0,
+            hurt_t: 0.0,
+            stun_t: 0.0,
+            slow_t: 0.0,
+            anim: 0.0,
+            seed: 1,
+            chasing: true,
+            knock: V2::default(),
+            wander_t: 0.0,
+            wander_ang: 0.0,
+            wander_move: false,
+        };
+        self.enemies.push(e);
+        self.banner("DUNGEON SEALED", "DEFEAT THE GUARDIAN".to_string());
+        self.toast("DUNGEON GUARDIAN AWAKENS");
+    }
+
     fn update_interactions(&mut self) {
         let pp = self.player.pos;
         let mut found: Option<Interact> = None;
@@ -3012,6 +3064,10 @@ impl Game {
                     self.banner(n.clone(), kind.to_uppercase());
                 }
                 self.last_region = Some(n.clone());
+                if kind == "ruins" && self.last_dungeon.as_deref() != Some(n.as_str()) {
+                    self.last_dungeon = Some(n.clone());
+                    self.spawn_dungeon_boss(n.clone());
+                }
             }
             self.region_name = name;
         }
