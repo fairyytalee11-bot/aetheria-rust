@@ -335,6 +335,10 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
     ui.rounded_rect(ph.x, ph.y, ph.w, ph.h, 7.0 * s, if pot_on { rgba(0x7A2A3A, 0.88) } else { rgba(0x1A2238, 0.7) });
     ui.rect_outline(ph.x, ph.y, ph.w, ph.h, 1.0, if pot_on { rgba(0xFF9AA8, 0.65) } else { rgba(0xFFFFFF, 0.14) });
     ui.text_centered(ph.cx(), ph.cy() - 4.3 * s, 8.0 * s, if pot_on { [1.0, 0.92, 0.92, 1.0] } else { MUTED }, &format!("POTION X{}", p.pots));
+    let vh = ui::view_hit(w, h);
+    ui.rounded_rect(vh.x, vh.y, vh.w, vh.h, 7.0 * s, rgba(0x1A2238, 0.7));
+    ui.rect_outline(vh.x, vh.y, vh.w, vh.h, 1.0, rgba(0xFFFFFF, 0.14));
+    ui.text_centered(vh.cx(), vh.cy() - 4.3 * s, 8.0 * s, MUTED, &format!("VIEW {}", g.cam_view));
     let kt = format!("KILLS {}", p.kills);
     let kw = ui::text_width_ui(&kt, 8.2 * s);
     ui.text(sx0 + spw - 9.0 * s - kw, row_y + 0.6 * s, 8.2 * s, MUTED, &kt);

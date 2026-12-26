@@ -94,13 +94,16 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 
 ## What is not included
 
-- **No audio.** The original music and sound effects are not ported.
+- **Audio is best-effort.** The Rust version plays simple tones through Android AAudio for jumps, skills,
+  damage, pickups, teleport and level ups. It is not the original music or sample-based sound effects, and it
+  has not been verified on a real device.
 - **Not a complete port yet.** `orig.html` is about 660 KB of Three.js code with many bespoke assets and scenes.
   The Rust version now uses the HTML element/skill registry, the HTML goblin camp rules, the 44 wild species,
   the roaming colossi, the HTML JSON v2 save format, the title graphics preset, the pre-render time and the
-  HTML-only save fields (`elixir`, `cyc`/`auto`, `view`, `snd`, `safe`), but dungeon bosses, the World Tree
-  and dungeon system, and the HTML models, animations and effects are not all ported. Saves made by the HTML
-  game load and round-trip the extra fields; `def` (terrain deformations) is still not applied.
+  HTML-only save fields (`elixir`, `cyc`/`auto`, `view`, `snd`, `safe`, `skx`). It also has dungeon guardians
+  at ruins, the World Tree teleport to Dawnrest, terrain deformations from `def`, and enemy HP bars. The HTML
+  models, animations and effects are still rendered in a simpler procedural style. Saves made by the HTML game
+  load and round-trip the extra fields, including `def` (terrain deformations) and `skx` (skill cooldowns).
 - Only touch is supported. There is no keyboard, gamepad or mouse mapping.
 - The title screen has the world size, flying-island density, graphics preset and pre-render time. The pause
   menu has save, time of day and quit. There is no separate settings page.

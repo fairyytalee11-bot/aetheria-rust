@@ -947,6 +947,12 @@ impl Game {
                     self.use_potion();
                     return;
                 }
+                let vh = ui::view_hit(w, h);
+                if vh.contains(x, y) {
+                    self.cam_view = (self.cam_view + 1) % 4;
+                    self.toast(format!("VIEW {}", self.cam_view));
+                    return;
+                }
                 // On-screen buttons.
                 let buttons = ui::game_buttons(w, h);
                 for hit in buttons {
@@ -3156,7 +3162,8 @@ impl Game {
         }
         let p = self.player.pos;
         let target = p + V3::new(0.0, if self.player.fly { 1.7 } else { 2.15 }, 0.0);
-        let dist = if self.player.fly { 8.4 } else { 7.0 };
+        let base_dist = if self.player.fly { 8.4 } else { 7.0 };
+        let dist = base_dist * match self.cam_view { 0 => 1.0, 1 => 0.6, 2 => 1.5, _ => 0.35 };
         let cp = self.cam_pitch.clamp(-0.48, 1.18);
         let cy = self.cam_yaw;
         let dir = V3::new(cy.sin() * cp.cos(), -cp.sin(), cy.cos() * cp.cos());

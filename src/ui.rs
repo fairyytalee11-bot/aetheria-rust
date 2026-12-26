@@ -41,6 +41,7 @@ pub enum Btn {
     Element,
     Potion,
     Interact,
+    View,
     DialogueA,
     DialogueB,
     DialogueClose,
@@ -90,6 +91,18 @@ pub fn potion_hit(w: f32, h: f32) -> Hit {
         x: 10.0 * s + 104.0 * s,
         y: 10.0 * s + 60.0 * s,
         w: 72.0 * s,
+        h: 20.0 * s,
+    }
+}
+
+pub fn view_hit(w: f32, h: f32) -> Hit {
+    let s = ui_scale(w, h);
+    let _ = h;
+    Hit {
+        btn: Btn::View,
+        x: 10.0 * s + 180.0 * s,
+        y: 10.0 * s + 60.0 * s,
+        w: 64.0 * s,
         h: 20.0 * s,
     }
 }
