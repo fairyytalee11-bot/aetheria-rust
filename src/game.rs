@@ -482,6 +482,13 @@ pub struct Game {
     pub proj: Mat4,
     pub view_proj: Mat4,
     pub shake: f32,
+    /// Impact-frame / hitstop: freezes gameplay time briefly on heavy hits.
+    pub hitstop: f32,
+    pub hit_dur: f32,
+    /// Camera punch offset (decays) applied on impact.
+    pub cam_punch: f32,
+    /// FOV kick (decays) applied on impact.
+    pub fov_kick: f32,
     pub time_of_day: f32,
     pub sky: SkyPalette,
     pub banner_title: String,
@@ -565,6 +572,10 @@ impl Game {
             proj: Mat4::identity(),
             view_proj: Mat4::identity(),
             shake: 0.0,
+            hitstop: 0.0,
+            hit_dur: 0.0,
+            cam_punch: 0.0,
+            fov_kick: 0.0,
             time_of_day: 0.47,
             sky: world::sky_palette(0.47),
             banner_title: String::new(),
@@ -876,6 +887,28 @@ impl Game {
         if self.rings.len() > 18 {
             self.rings.remove(0);
         }
+    }
+
+    /// Impact frame: flash, lines, particles, ring, camera punch, fov kick and
+    /// a brief hitstop. Matches the HTML `impactFrame(pos, heavy, col)`.
+    pub fn impact_frame(&mut self, pos: V3, heavy: f32, col: [f32; 4]) {
+        let ri = rank_idx(self.player.lvl) as f32;
+        let impact_dur = 0.07 + 0.014 * ri + 0.0022 * self.player.lvl as f32;
+        let dur = impact_dur * if heavy > 1.4 { 1.6 } else if heavy > 1.0 { 1.25 } else { 1.0 };
+        let dur = dur.min(0.2);
+        let inten = (1.0 + 0.16 * ri + 0.012 * self.player.lvl as f32) * heavy;
+        self.hitstop = self.hitstop.max(dur);
+        self.hit_dur = dur;
+        self.shake = self.shake.max(0.12 * inten);
+        self.cam_punch = self.cam_punch.max(0.35 * inten.min(3.0));
+        self.fov_kick = self.fov_kick.max(-3.0 - inten * 1.5);
+        // Flash overlay.
+        self.flash_col = [col[0], col[1], col[2], (0.35 + inten * 0.16).clamp(0.0, 0.95)];
+        self.flash_t = self.flash_t.max(dur * 2.4 + 0.08);
+        self.flash_dur = self.flash_t;
+        // Ring + burst particles.
+        self.ring(pos, 0.3, 1.0 + inten * 0.4, dur * 3.0 + 0.12, [col[0], col[1], col[2], 0.7]);
+        self.burst(pos, (8.0 + inten * 4.0) as usize, col, 6.0, 0.3, 0.22, 8.0, 1.5);
     }
 
     // -----------------------------------------------------------------------
@@ -1445,8 +1478,7 @@ impl Game {
             (m.pos + V3::new(0.0, m.sp().size * 0.9, 0.0), m.hp <= 0.0)
         };
         self.floater(pos, format!("{:.0}", dmg), [1.0, 0.96, 0.88, 1.0], false);
-        self.burst(pos, 8, [1.0, 0.85, 0.6, 0.85], 5.0, 0.35, 0.22, 9.0, 1.5);
-        self.ring(pos, 0.25, 1.2, 0.24, [1.0, 0.86, 0.62, 0.6]);
+        self.impact_frame(pos, 1.0, [1.0, 0.85, 0.6, 0.85]);
         if died {
             self.kill_mob(idx);
         }
@@ -1499,9 +1531,7 @@ impl Game {
         let _ = height;
         let txt = if crit { format!("{:.0}!", dmg) } else { format!("{:.0}", dmg) };
         self.floater(pos, txt, if crit { [1.0, 0.86, 0.30, 1.0] } else { [1.0, 0.96, 0.88, 1.0] }, crit || heavy > 1.5);
-        self.burst(pos, (8.0 + heavy * 5.0) as usize, col, 7.5 * heavy, 0.38, 0.24, 9.0, 2.0);
-        self.ring(pos, 0.3, 1.6 + heavy * 0.8, 0.28, [col[0], col[1], col[2], 0.75]);
-        self.shake = self.shake.max(0.10 + heavy * 0.08);
+        self.impact_frame(pos, heavy, col);
         let _ = hp_after;
         if died {
             self.kill_enemy(idx);
@@ -1550,6 +1580,9 @@ impl Game {
         self.burst(center, 22, [1.0, 0.82, 0.45, 0.9], 8.0, 0.7, 0.30, 6.0, 2.0);
         self.ring(center.with_y(pos.1 + 0.2), 0.4, 3.2, 0.5, [1.0, 0.86, 0.52, 0.8]);
         self.shake = self.shake.max(0.28);
+        self.cam_punch = self.cam_punch.max(0.6);
+        self.fov_kick = self.fov_kick.max(-6.0);
+        self.hitstop = self.hitstop.max(0.12);
     }
 
     fn do_interact(&mut self) {
@@ -1837,6 +1870,7 @@ impl Game {
             self.ring(V3::new(c.x, gy + 0.2, c.y), 0.4, s.radius + lv * 2.0, 0.6, col);
             self.flash(e.color, 0.25, 0.4);
             self.shake = self.shake.max(0.6 + lv * 0.15);
+            self.impact_frame(V3::new(c.x, gy + 1.0, c.y), 2.0, col);
             if self.sound_on { crate::audio::play(crate::audio::Sound::Shoot); }
             return;
         }
@@ -2117,8 +2151,13 @@ impl Game {
 
     pub fn update(&mut self, dt: f32) {
         let dt = clamp(dt, 0.0, 0.05);
-        self.time += dt;
-        // UI timers run on every screen.
+        // Impact-frame hitstop: count down on real time, freeze gameplay time while active.
+        self.hitstop = (self.hitstop - dt).max(0.0);
+        self.cam_punch = damp(self.cam_punch, 0.0, 10.0, dt);
+        self.fov_kick = damp(self.fov_kick, 0.0, 10.0, dt);
+        let gdt = if self.hitstop > 0.0 { 0.0 } else { dt };
+        self.time += gdt;
+        // UI timers run on every screen (real time).
         self.banner_t = (self.banner_t - dt).max(0.0);
         self.flash_t = (self.flash_t - dt).max(0.0);
         for t in self.toasts.iter_mut() {
@@ -2127,12 +2166,12 @@ impl Game {
         self.toasts.retain(|t| t.1 > 0.0);
 
         match self.screen {
-            Screen::Title => self.update_title(dt),
+            Screen::Title => self.update_title(gdt),
             Screen::Paused => {
                 // Camera stays still while paused, but keep transforms valid after a resize.
                 self.update_camera(0.0);
             }
-            Screen::Playing => self.update_playing(dt),
+            Screen::Playing => self.update_playing(gdt),
         }
         self.sky = world::sky_palette(self.time_of_day);
     }
@@ -3234,9 +3273,13 @@ impl Game {
             let t = self.time;
             eye += V3::new(t.sin() * 0.10 + (t * 1.7 + 1.3).sin() * 0.07, (t * 76.0).sin() * 0.06, (t * 65.0).cos() * 0.08) * s;
         }
+        if self.cam_punch.abs() > 0.001 {
+            eye += dir * (self.cam_punch * 0.06);
+        }
         self.cam_pos = eye;
         self.cam_target = target;
-        self.proj = Mat4::perspective(62f32.to_radians(), aspect, 0.12, 2600.0);
+        let fov = (62.0 + self.fov_kick).clamp(45.0, 78.0);
+        self.proj = Mat4::perspective(fov.to_radians(), aspect, 0.12, 2600.0);
         self.view = Mat4::look_at(eye, target, V3::UP);
         self.view_proj = self.proj.mul(&self.view);
         let _ = dt;
