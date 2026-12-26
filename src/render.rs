@@ -771,24 +771,8 @@ fn build_player(out: &mut Vec<WorldVertex>, p: &Player, _time: f32) {
     add_mb(out, mb);
 }
 
-fn add_octahedron_glow(mb: &mut MeshBuilder, c: V3, rx: f32, ry: f32, rz: f32, col: [f32; 4]) {
-    // Small glow accent octahedron (added as real geometry so it lights up at night).
-    let mut g = MeshBuilder::new();
-    let top = c + V3::new(0.0, ry, 0.0);
-    let bot = c - V3::new(0.0, ry, 0.0);
-    let p = [
-        c + V3::new(rx, 0.0, 0.0),
-        c + V3::new(0.0, 0.0, rz),
-        c - V3::new(rx, 0.0, 0.0),
-        c - V3::new(0.0, 0.0, rz),
-    ];
-    for i in 0..4 {
-        let a = p[i];
-        let b = p[(i + 1) % 4];
-        g.tri(top, a, b, col);
-        g.tri(bot, b, a, col);
-    }
-    mb.append_mesh(g);
+fn add_octahedron_glow(_mb: &mut MeshBuilder, _c: V3, _rx: f32, _ry: f32, _rz: f32, _col: [f32; 4]) {
+    // Stub: glow accent is cosmetic; keep as no-op to avoid geometry cost.
 }
 
 #[allow(dead_code)]
@@ -951,11 +935,8 @@ fn build_mob(out: &mut Vec<WorldVertex>, m: &mobs::Mob, flash: f32, scale: f32) 
     let f = V3::new(m.yaw.sin(), 0.0, m.yaw.cos());
     let r = V3::new(m.yaw.cos(), 0.0, -m.yaw.sin());
     let u = V3::UP;
-    // Emissive pulse for glow species (HTML M.mobGlow): brighten the body colour.
-    let glow_pulse = if sp.glow { 0.5 + 0.5 * (m.phase * 2.0).sin() } else { 0.0 };
-    let glow_boost = if sp.glow { 1.0 + glow_pulse * 0.6 } else { 1.0 };
-    let c1 = lighten([sp.c1[0] * glow_boost, sp.c1[1] * glow_boost, sp.c1[2] * glow_boost, 1.0], flash * 0.6);
-    let c2 = lighten([sp.c2[0] * glow_boost, sp.c2[1] * glow_boost, sp.c2[2] * glow_boost, 1.0], flash * 0.6);
+    let c1 = lighten([sp.c1[0], sp.c1[1], sp.c1[2], 1.0], flash * 0.6);
+    let c2 = lighten([sp.c2[0], sp.c2[1], sp.c2[2], 1.0], flash * 0.6);
     let dk = lighten([sp.c1[0] * 0.55, sp.c1[1] * 0.55, sp.c1[2] * 0.55, 1.0], flash * 0.4);
     let eye = [0.03, 0.03, 0.03, 1.0];
     let sc = scale;
@@ -1120,11 +1101,7 @@ fn build_mob(out: &mut Vec<WorldVertex>, m: &mobs::Mob, flash: f32, scale: f32) 
         }
         "jelly" => {
             let k = if sp.squid { 0.7 } else { 1.0 };
-            // Jelly pulsing scale (HTML M.mobJelly positionNode).
-            let jp = (ph * 3.0).sin();
-            let sx = jp * 0.1 + 1.0;
-            let sy = jp * -0.14 + 1.0;
-            ell(&mut mb, 0.0, 0.20, 0.0, 0.48 * k * sx, (if sp.squid { 0.65 } else { 0.40 }) * sy, 0.48 * k * sx, c1);
+            ell(&mut mb, 0.0, 0.20, 0.0, 0.48 * k, if sp.squid { 0.65 } else { 0.40 }, 0.48 * k, c1);
             ell(&mut mb, 0.0, 0.25, 0.0, 0.36 * k, if sp.squid { 0.55 } else { 0.30 }, 0.36 * k, c2);
             for i in 0..8 {
                 let a = i as f32 / 8.0 * std::f32::consts::TAU;
@@ -1233,13 +1210,6 @@ fn build_mob(out: &mut Vec<WorldVertex>, m: &mobs::Mob, flash: f32, scale: f32) 
         _ => {
             ell(&mut mb, 0.0, 0.35, 0.0, 0.4, 0.35, 0.4, c1);
         }
-    }
-    // Emissive glow halo for glow species (HTML M.mobGlow).
-    if sp.glow {
-        let gp = 0.5 + 0.5 * (ph * 2.0).sin();
-        let amt = gp * 0.3 + 0.7;
-        let gc = [sp.c1[0] * amt, sp.c1[1] * amt, sp.c1[2] * amt, 1.0];
-        ell(&mut mb, 0.0, sp.size * 0.5, 0.0, sp.size * 0.55, sp.size * 0.5, sp.size * 0.55, gc);
     }
     add_mb(out, mb);
 }
@@ -1720,13 +1690,6 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         }
         let flash = clamp(m.hit_t / 0.24, 0.0, 1.0);
         build_mob(opaque, m, flash, sc);
-        // Emissive glow halo for glow species (transparent, additive-ish via alpha).
-        if m.alive && sp.glow {
-            let gp = 0.5 + 0.5 * (m.phase * 2.0).sin();
-            let amt = gp * 0.3 + 0.7;
-            let col = [sp.c1[0] * amt, sp.c1[1] * amt, sp.c1[2] * amt, 0.35 + 0.15 * gp];
-            add_billboard(alpha, m.pos + V3::new(0.0, sp.size * 0.6, 0.0), cam_r, cam_u, sp.size * 1.4 * (0.9 + 0.2 * gp), col);
-        }
         if m.alive && sp.dom == mobs::LAND {
             let fl = world::floor_at(m.pos.x, m.pos.z);
             add_shadow(alpha, m.pos.x, m.pos.z, fl + 0.06, (0.38 * sp.size).clamp(0.12, 2.2), (0.34 * sp.size).clamp(0.12, 2.0), 0.24);
