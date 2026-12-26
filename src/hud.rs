@@ -629,6 +629,20 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
     if g.flash_t > 0.0 && g.flash_dur > 0.0 {
         let a = (g.flash_t / g.flash_dur).clamp(0.0, 1.0) * g.flash_col[3];
         ui.rect(0.0, 0.0, w, h, [g.flash_col[0], g.flash_col[1], g.flash_col[2], a]);
+        // Impact lines overlay (matches the HTML #lines element).
+        if g.flash_col[3] >= 0.3 {
+            let la = (g.flash_t / g.flash_dur).clamp(0.0, 1.0) * 0.85;
+            let cx = w * 0.5;
+            let cy = h * 0.5;
+            let ang: f32 = 0.12;
+            let len = w * 1.35;
+            let (ca, sa) = (ang.cos(), ang.sin());
+            let x0 = cx - ca * len * 0.5;
+            let y0 = cy - sa * len * 0.5;
+            let x1 = cx + ca * len * 0.5;
+            let y1 = cy + sa * len * 0.5;
+            ui.line(x0, y0, x1, y1, 2.0 * s, [1.0, 0.98, 0.85, la]);
+        }
     }
 
     // ---- defeated overlay ----

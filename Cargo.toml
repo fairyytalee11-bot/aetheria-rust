@@ -1,6 +1,6 @@
 [package]
 name = "aetheria"
-version = "1.0.21"
+version = "1.0.22"
 edition = "2021"
 description = "AETHERIA - a native Rust conversion of the open-world action game for Android"
 license = "MIT"
