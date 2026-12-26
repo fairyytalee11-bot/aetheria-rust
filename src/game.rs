@@ -1990,6 +1990,7 @@ impl Game {
             self.flash([1.0, 0.86, 0.45], 0.36, 0.6);
             self.ring(self.player.pos + V3::new(0.0, 0.15, 0.0), 0.4, 5.0, 0.7, [1.0, 0.88, 0.5, 0.9]);
             self.burst(self.player.pos + V3::new(0.0, 1.2, 0.0), 40, [1.0, 0.9, 0.55, 0.95], 7.5, 1.0, 0.3, 1.0, 3.0);
+            if self.sound_on { crate::audio::play(crate::audio::Sound::Coin); }
             self.save_now(false);
         }
     }
@@ -2134,6 +2135,19 @@ impl Game {
         }
 
         self.update_player(dt);
+        // Auto-consume an elixir when critically wounded.
+        if self.player.elixir > 0 && self.player.potion_cd <= 0.0 && self.player.dead_t <= 0.0 {
+            let max_hp = hp_max(self.player.lvl);
+            if self.player.hp < max_hp * 0.25 {
+                self.player.elixir -= 1;
+                self.player.hp = max_hp;
+                self.player.mp = mp_max(self.player.lvl);
+                self.player.potion_cd = 1.2;
+                self.toast("ELIXIR CONSUMED");
+                self.flash([0.55, 1.0, 0.9], 0.3, 0.5);
+                if self.sound_on { crate::audio::play(crate::audio::Sound::Pickup); }
+            }
+        }
         if self.dungeon_active {
             let c = self.dungeon_center;
             let p = &mut self.player;
