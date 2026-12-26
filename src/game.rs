@@ -396,6 +396,8 @@ pub struct SaveData {
     pub safe_z: f32,
     /// HTML `def`: terrain deformations (craters) as (x, z, radius, depth).
     pub def: Vec<(f32, f32, f32, f32)>,
+    /// HTML `skx`: skill cooldowns.
+    pub sk_cd: [f32; SKILL_SLOTS],
 }
 
 /// Title-screen pre-render wait before the world starts.
@@ -706,6 +708,7 @@ impl Game {
         self.player.deaths = s.deaths.max(0);
         self.player.el = s.el.min(ELEMENTS.len() - 1);
         self.player.elixir = s.elixir.max(0);
+        for i in 0..SKILL_SLOTS { self.player.sk_cd[i] = s.sk_cd[i].max(0.0); }
         let n_sk = ELEMENTS[self.player.el].skills.len();
         self.player.skill = s.skill.min(n_sk.saturating_sub(1));
         self.player.hp = if s.hp.is_finite() { s.hp.clamp(1.0, hp_max(self.player.lvl)) } else { hp_max(self.player.lvl) };
@@ -754,12 +757,22 @@ impl Game {
             def_json.push_str(&format!("[{:.2},{:.2},{:.2},{:.2}]", x, z, r, d));
         }
         def_json.push(']');
+        let mut skx_json = String::from("{");
+        let mut first = true;
+        for (i, c) in self.player.sk_cd.iter().enumerate() {
+            if *c > 0.0 {
+                if !first { skx_json.push(','); }
+                first = false;
+                skx_json.push_str(&format!("\"{}\":{:.3}", i, c));
+            }
+        }
+        skx_json.push('}');
         let cyc = if self.auto_save_enabled { "true" } else { "false" };
         let snd = if self.sound_on { "true" } else { "false" };
         let auto = if self.auto_save_enabled { "true" } else { "false" };
         format!(
-            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"elixir\":{},\"cyc\":{},\"skx\":{{}},\"skill\":{},\"el\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"view\":{},\"tod\":{:.4},\"auto\":{},\"q\":{},\"qkills\":{},\"snd\":{},\"safe\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"def\":{},\"gfx\":\"{}\",\"t\":{}}}",
-            p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.elixir, cyc, p.skill, p.el,
+            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"elixir\":{},\"cyc\":{},\"skx\":{},\"skill\":{},\"el\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"view\":{},\"tod\":{:.4},\"auto\":{},\"q\":{},\"qkills\":{},\"snd\":{},\"safe\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"def\":{},\"gfx\":\"{}\",\"t\":{}}}",
+            p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.elixir, cyc, skx_json, p.skill, p.el,
             p.pos.x, p.pos.y, p.pos.z, if p.fly { "true" } else { "false" },
             p.yaw, self.cam_yaw, self.cam_pitch, self.cam_view, self.time_of_day, auto, self.quest, self.quest_kills,
             snd, safe_json, self.seed_input, self.seed_input, size, isles, pre, def_json, gfx, t
@@ -3542,7 +3555,19 @@ fn parse_save_json(raw: &str) -> Option<SaveData> {
     s.tod = n("tod").unwrap_or(0.42) as f32;
     s.quest = n("q").unwrap_or(0.0).clamp(0.0, 255.0) as u8;
     s.qkills = n("qkills").unwrap_or(0.0).max(0.0) as u32;
-    s.elixir = n("elixir").unwrap_or(0.0).max(0.0) as i32;
+            s.elixir = n("elixir").unwrap_or(0.0).max(0.0) as i32;
+        // skx: skill cooldowns
+        if let Some(vsk) = v.get("skx") {
+            if let JVal::Obj(m) = vsk {
+                for (k, val) in m {
+                    if let (Ok(i), Some(cd)) = (k.parse::<usize>(), val.num()) {
+                        if i < SKILL_SLOTS {
+                            s.sk_cd[i] = cd as f32;
+                        }
+                    }
+                }
+            }
+        }
     s.auto = v.get("cyc").and_then(JVal::bool).or_else(|| v.get("auto").and_then(JVal::bool)).unwrap_or(true);
     s.view = n("view").unwrap_or(0.0).clamp(0.0, 3.0) as usize;
     s.sound_on = v.get("snd").and_then(JVal::bool).unwrap_or(true);
