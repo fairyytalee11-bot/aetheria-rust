@@ -106,7 +106,7 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
   load and round-trip the extra fields, including `def` (terrain deformations) and `skx` (skill cooldowns).
 - Only touch is supported. There is no keyboard, gamepad or mouse mapping.
 - The title screen has the world size, flying-island density, graphics preset and pre-render time. The pause
-  menu has save, time of day and quit. There is no separate settings page.
+  menu has save, time of day, sound toggle and quit. There is no separate settings page.
 
 ## How it was checked
 

@@ -85,33 +85,38 @@ pub const ELEMENTS: [Elem; 5] = [
         skill!("meteor", "INFERNO METEOR", 8.0, 1.2, 26.0, 4.0, 8.0, true, false, 0.0, "HOLD TO GROW A FIREBALL, RELEASE TO THROW. BLASTS A CRATER."),
         skill!("nova", "FLAME NOVA", 20.0, 5.0, 30.0, 6.5, 9.0, false, false, 0.0, "A RING OF FIRE BURSTS OUT FROM YOU."),
         skill!("apoc", "METEOR APOCALYPSE", 70.0, 30.0, 60.0, 6.5, 18.0, false, true, 0.0, "SUPER: CALL DOWN A STORM OF METEORS."),
+        skill!("doom", "DOOM", 55.0, 25.0, 40.0, 14.0, 8.0, true, false, 0.0, "HOLD, AIM, RELEASE: A BLACK HOLE DEVOURS EVERYTHING NEAR IT."),
     ] },
     Elem { name: "EARTH", color: [0.80, 0.62, 0.38], skills: &[
         skill!("boulder", "TITAN BOULDER", 8.0, 1.5, 30.0, 4.2, 12.0, true, false, 0.0, "HOLD TO GROW A BOULDER, RELEASE TO HURL IT."),
         skill!("spikes", "STONE SPIKES", 24.0, 5.0, 36.0, 5.5, 8.0, false, false, 0.0, "STONE SPIKES ERUPT AHEAD OF YOU."),
         skill!("quake", "WORLD BREAKER", 70.0, 30.0, 64.0, 6.5, 18.0, false, true, 0.0, "SUPER: SPLIT THE GROUND IN A LINE OF QUAKES."),
+        skill!("doom", "DOOM", 55.0, 25.0, 40.0, 14.0, 8.0, true, false, 0.0, "HOLD, AIM, RELEASE: A BLACK HOLE DEVOURS EVERYTHING NEAR IT."),
     ] },
     Elem { name: "FROST", color: [0.45, 0.82, 1.0], skills: &[
         skill!("glacier", "GLACIER ORB", 8.0, 1.3, 22.0, 4.2, 4.0, true, false, 3.0, "HOLD TO GROW AN ICE ORB, RELEASE TO THROW IT."),
         skill!("frostnova", "FROST NOVA", 22.0, 6.0, 24.0, 7.5, 4.0, false, false, 5.0, "A FREEZING RING SLOWS EVERY FOE NEAR YOU."),
         skill!("zero", "ABSOLUTE ZERO", 70.0, 30.0, 62.0, 6.5, 8.0, false, true, 6.0, "SUPER: FREEZE THE LAND AROUND YOU."),
+        skill!("doom", "DOOM", 55.0, 25.0, 40.0, 14.0, 8.0, true, false, 0.0, "HOLD, AIM, RELEASE: A BLACK HOLE DEVOURS EVERYTHING NEAR IT."),
     ] },
     Elem { name: "STORM", color: [0.70, 0.58, 1.0], skills: &[
         skill!("thunder", "THUNDER SPHERE", 8.0, 1.3, 34.0, 4.0, 6.0, true, false, 0.0, "HOLD TO CHARGE A THUNDER SPHERE, RELEASE TO STRIKE."),
         skill!("cyclone", "CYCLONE", 24.0, 6.0, 28.0, 6.5, 10.0, false, false, 0.0, "A WHIRLING CYCLONE TEARS AT NEARBY FOES."),
         skill!("wrath", "HEAVEN'S WRATH", 70.0, 30.0, 66.0, 6.5, 14.0, false, true, 0.0, "SUPER: CALL LIGHTNING FROM THE SKY."),
+        skill!("doom", "DOOM", 55.0, 25.0, 40.0, 14.0, 8.0, true, false, 0.0, "HOLD, AIM, RELEASE: A BLACK HOLE DEVOURS EVERYTHING NEAR IT."),
     ] },
     Elem { name: "STRENGTH", color: [1.0, 0.72, 0.28], skills: &[
         skill!("slam", "POWER SLAM", 18.0, 4.5, 34.0, 8.5, 14.0, false, false, 0.0, "SLAM THE GROUND AND KNOCK BACK ALL NEARBY FOES."),
         skill!("charge", "TITAN CHARGE", 22.0, 6.0, 36.0, 3.8, 16.0, false, false, 0.0, "RUSH FORWARD AND TRAMPLE EVERYTHING IN YOUR PATH."),
         skill!("skyfall", "SKYFALL FIST", 30.0, 9.0, 50.0, 7.5, 18.0, false, false, 0.0, "LEAP AND CRASH DOWN WITH A MASSIVE FIST."),
         skill!("titan", "TITAN CATACLYSM", 70.0, 30.0, 68.0, 6.5, 20.0, false, true, 0.0, "SUPER: SHATTER THE EARTH AROUND YOU."),
+        skill!("doom", "DOOM", 55.0, 25.0, 40.0, 14.0, 8.0, true, false, 0.0, "HOLD, AIM, RELEASE: A BLACK HOLE DEVOURS EVERYTHING NEAR IT."),
     ] },
 ];
 
 /// Global skill slots inside the 16-entry cooldown tables.
-pub const SKILL_OFF: [usize; 5] = [0, 3, 6, 9, 12];
-pub const SKILL_SLOTS: usize = 16;
+pub const SKILL_OFF: [usize; 5] = [0, 4, 8, 12, 16];
+pub const SKILL_SLOTS: usize = 21;
 
 pub const ATTACK_NAMES: [&str; 4] = ["JAB", "HOOK", "FINISHER", "SPIN KICK"];
 // duration, hit time, damage, range, arc (radians), knockback
@@ -1730,7 +1735,11 @@ impl Game {
         }
         let s = ELEMENTS[el].skills[si];
         let lvl = (1 + (t / 0.42).floor() as i32).clamp(1, 3);
-        let cost = (s.mp * (1.0 + (lvl - 1) as f32 * 0.4)).round();
+        let cost = if s.id == "doom" {
+            s.mp
+        } else {
+            (s.mp * (1.0 + (lvl - 1) as f32 * 0.4)).round()
+        };
         if self.player.mp < cost {
             self.toast("NOT ENOUGH MP");
             return;
@@ -1785,6 +1794,50 @@ impl Game {
         let cs = 1.0 + (lv - 1.0) * 0.45;
         if s.super_skill {
             self.cast_super(el, si, lvl.max(1));
+            return;
+        }
+        if s.id == "doom" {
+            // Doom: a black hole devours everything near the aim point.
+            let c = ahead(8.0 + 4.0 * lv);
+            let gy = world::floor_at(c.x, c.y);
+            world::add_deform(c.x, c.y, s.radius + lv * 2.0, 4.0 + lv * 1.5);
+            // Pull and damage enemies/mobs toward the hole.
+            let r = s.radius + lv * 2.0;
+            for e in self.enemies.iter_mut() {
+                if !e.alive { continue; }
+                let dx = c.x - e.pos.x;
+                let dz = c.y - e.pos.z;
+                let d = (dx * dx + dz * dz).sqrt();
+                if d < r && (e.pos.y - gy).abs() < 6.0 {
+                    let pull = (1.0 - d / r).max(0.0) * 18.0;
+                    if d > 0.01 {
+                        e.pos.x += dx / d * pull * 0.05;
+                        e.pos.z += dz / d * pull * 0.05;
+                    }
+                    e.hp -= s.dmg * cs;
+                    if e.hp <= 0.0 { e.alive = false; }
+                }
+            }
+            for m in self.mobs.iter_mut() {
+                if !m.alive { continue; }
+                let dx = c.x - m.pos.x;
+                let dz = c.y - m.pos.z;
+                let d = (dx * dx + dz * dz).sqrt();
+                if d < r && (m.pos.y - gy).abs() < 6.0 {
+                    let pull = (1.0 - d / r).max(0.0) * 18.0;
+                    if d > 0.01 {
+                        m.pos.x += dx / d * pull * 0.05;
+                        m.pos.z += dz / d * pull * 0.05;
+                    }
+                    m.hp -= s.dmg * cs;
+                    if m.hp <= 0.0 { m.alive = false; }
+                }
+            }
+            self.queue_boom(c, 0.0, s.radius + lv * 1.0, s.dmg * cs * 0.6, s.knock * 0.5, 0.0, col, 2.0 + lv * 0.5);
+            self.ring(V3::new(c.x, gy + 0.2, c.y), 0.4, s.radius + lv * 2.0, 0.6, col);
+            self.flash(e.color, 0.25, 0.4);
+            self.shake = self.shake.max(0.6 + lv * 0.15);
+            if self.sound_on { crate::audio::play(crate::audio::Sound::Shoot); }
             return;
         }
         let target = self.nearest_xz(V2::new(pp.x, pp.z), 20.0);
