@@ -562,6 +562,29 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         ui.text_centered_shadow(sp.x, sp.y - size * 0.5, size, col, &f.text, f.big);
     }
 
+    // ---- enemy health bars ----
+    for e in &g.enemies {
+        if !e.alive {
+            continue;
+        }
+        let head = V3::new(e.pos.x, e.pos.y + e.height + 0.25, e.pos.z);
+        let Some(sp) = g.view_proj.project(head, w, h) else { continue };
+        if sp.x < 0.0 || sp.x > w || sp.y < 0.0 || sp.y > h {
+            continue;
+        }
+        let frac = (e.hp / e.max_hp).clamp(0.0, 1.0);
+        let bw = 46.0 * s;
+        let bh = 5.0 * s;
+        let bx = sp.x - bw * 0.5;
+        let by = sp.y - 14.0 * s;
+        ui.rounded_rect(bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0, 3.0 * s, rgba(0x0C1428, 0.85));
+        ui.rounded_rect(bx, by, bw, bh, 2.5 * s, rgba(0x2A1018, 0.9));
+        ui.rounded_rect(bx, by, bw * frac, bh, 2.5 * s, rgba(0xE04040, 0.95));
+        if frac > 0.15 {
+            ui.rounded_rect(bx + 1.0, by + 1.0, (bw * frac - 2.0).max(0.0), bh * 0.35, 1.5 * s, rgba(0xFF9090, 0.5));
+        }
+    }
+
     // ---- toasts ----
     let mut ty = 84.0 * s;
     for (msg, t) in &g.toasts {
