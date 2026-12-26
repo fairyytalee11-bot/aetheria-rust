@@ -17,6 +17,10 @@ static SEED: AtomicI32 = AtomicI32::new(0);
 static WORLD_R_BITS: AtomicU32 = AtomicU32::new(0x7f800000); // +infinity
 static ISLES_BITS: AtomicU32 = AtomicU32::new(0x3f1eb852); // 0.62, medium density
 
+/// Terrain deformations (craters) created by skills: (x, z, radius, depth).
+static DEFORMS: std::sync::Mutex<Vec<(f32, f32, f32, f32)>> =
+    std::sync::Mutex::new(Vec::new());
+
 /// HTML flying-island density: low, medium or high spawn chance.
 pub fn set_isles(threshold: f32) {
     ISLES_BITS.store(threshold.to_bits(), Ordering::Relaxed);
@@ -34,6 +38,28 @@ pub fn set_world(seed: i32, world_r: f32) {
 
 pub fn current_seed() -> i32 {
     SEED.load(Ordering::Relaxed)
+}
+
+/// Replace the deformation list (used when loading a save).
+pub fn set_deforms(defs: Vec<(f32, f32, f32, f32)>) {
+    if let Ok(mut g) = DEFORMS.lock() {
+        *g = defs;
+    }
+}
+
+/// Snapshot of the current deformations for saving.
+pub fn get_deforms() -> Vec<(f32, f32, f32, f32)> {
+    DEFORMS.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
+/// Add a crater. Keeps the list small.
+pub fn add_deform(x: f32, z: f32, radius: f32, depth: f32) {
+    if let Ok(mut g) = DEFORMS.lock() {
+        g.push((x, z, radius, depth));
+        if g.len() > 64 {
+            g.remove(0);
+        }
+    }
 }
 
 pub fn world_r() -> f32 {
@@ -451,6 +477,15 @@ fn apply_site(s: &Site, mut h: f32, x: f32, z: f32) -> f32 {
 /// Terrain height including flattened settlement ground.
 pub fn height_at(x: f32, z: f32) -> f32 {
     let mut h = base_h(x, z);
+    if let Ok(defs) = DEFORMS.lock() {
+        for (dx, dz, r, depth) in defs.iter() {
+            let d = ((x - dx).powi(2) + (z - dz).powi(2)).sqrt();
+            if d < *r {
+                let w = 1.0 - d / *r;
+                h -= *depth * w * w;
+            }
+        }
+    }
     let reg = region_at(x, z);
     for s in reg.iter() {
         h = apply_site(s, h, x, z);

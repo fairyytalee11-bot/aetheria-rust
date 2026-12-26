@@ -394,6 +394,8 @@ pub struct SaveData {
     pub safe_x: f32,
     /// HTML `safe`: respawn point Z (NAN means use the world spawn).
     pub safe_z: f32,
+    /// HTML `def`: terrain deformations (craters) as (x, z, radius, depth).
+    pub def: Vec<(f32, f32, f32, f32)>,
 }
 
 /// Title-screen pre-render wait before the world starts.
@@ -657,6 +659,7 @@ impl Game {
         self.time_of_day = 0.42;
         self.safe_x = self.spawn.x;
         self.safe_z = self.spawn.z;
+        world::set_deforms(Vec::new());
         self.screen = Screen::Playing;
         self.banner("DAWNREST", "VILLAGE OF THE FIRST WAYPOINT");
         self.toast("FIND ELDER MAREN NEAR THE WAYSTONE");
@@ -681,6 +684,7 @@ impl Game {
             self.safe_x = self.spawn.x;
             self.safe_z = self.spawn.z;
         }
+        world::set_deforms(s.def.clone());
         self.install_world(s.seed);
         self.player = Player::default();
         self.player.lvl = s.lvl.clamp(1, MAXLV);
@@ -730,15 +734,24 @@ impl Game {
         } else {
             "null".to_string()
         };
+        let defs = world::get_deforms();
+        let mut def_json = String::from("[");
+        for (i, (x, z, r, d)) in defs.iter().enumerate() {
+            if i > 0 {
+                def_json.push(',');
+            }
+            def_json.push_str(&format!("[{:.2},{:.2},{:.2},{:.2}]", x, z, r, d));
+        }
+        def_json.push(']');
         let cyc = if self.auto_save_enabled { "true" } else { "false" };
         let snd = if self.sound_on { "true" } else { "false" };
         let auto = if self.auto_save_enabled { "true" } else { "false" };
         format!(
-            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"elixir\":{},\"cyc\":{},\"skx\":{{}},\"skill\":{},\"el\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"view\":{},\"tod\":{:.4},\"auto\":{},\"q\":{},\"qkills\":{},\"snd\":{},\"safe\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"def\":[],\"gfx\":\"{}\",\"t\":{}}}",
+            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"elixir\":{},\"cyc\":{},\"skx\":{{}},\"skill\":{},\"el\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"view\":{},\"tod\":{:.4},\"auto\":{},\"q\":{},\"qkills\":{},\"snd\":{},\"safe\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"def\":{},\"gfx\":\"{}\",\"t\":{}}}",
             p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.elixir, cyc, p.skill, p.el,
             p.pos.x, p.pos.y, p.pos.z, if p.fly { "true" } else { "false" },
             p.yaw, self.cam_yaw, self.cam_pitch, self.cam_view, self.time_of_day, auto, self.quest, self.quest_kills,
-            snd, safe_json, self.seed_input, self.seed_input, size, isles, pre, gfx, t
+            snd, safe_json, self.seed_input, self.seed_input, size, isles, pre, def_json, gfx, t
         )
     }
 
@@ -1885,6 +1898,8 @@ impl Game {
     }
 
     fn explode(&mut self, b: Boom) {
+        let depth = (b.radius * 0.18).clamp(0.6, 3.0);
+        world::add_deform(b.pos.x, b.pos.z, b.radius * 1.35, depth);
         let mut hits: Vec<(usize, V2)> = Vec::new();
         for (i, e) in self.enemies.iter().enumerate() {
             if !e.alive {
@@ -3420,6 +3435,22 @@ fn parse_save_json(raw: &str) -> Option<SaveData> {
         if let (Some(x), Some(z)) = (safe.get("x").and_then(JVal::num), safe.get("z").and_then(JVal::num)) {
             s.safe_x = x as f32;
             s.safe_z = z as f32;
+        }
+    }
+    if let Some(JVal::Arr(arr)) = v.get("def") {
+        for item in arr {
+            if let JVal::Arr(a) = item {
+                if a.len() >= 4 {
+                    if let (Some(x), Some(z), Some(r), Some(d)) = (
+                        a[0].num(),
+                        a[1].num(),
+                        a[2].num(),
+                        a[3].num(),
+                    ) {
+                        s.def.push((x as f32, z as f32, r as f32, d as f32));
+                    }
+                }
+            }
         }
     }
     if let Some(q) = v.get("gfx") {
