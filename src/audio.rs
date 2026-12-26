@@ -43,6 +43,7 @@ mod backend {
     type AAudioStreamBuilder = c_void;
     type AAudioStream = c_void;
 
+    #[link(name = "aaudio")]
     extern "C" {
         fn AAudio_createStreamBuilder(builder: *mut *mut AAudioStreamBuilder) -> c_int;
         fn AAudioStreamBuilder_setDirection(builder: *mut AAudioStreamBuilder, direction: c_int) -> c_int;
