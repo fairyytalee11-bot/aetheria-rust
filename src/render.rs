@@ -582,20 +582,27 @@ fn add_ground_ring(out: &mut Vec<WorldVertex>, c: V3, radius: f32, thick: f32, c
     }
 }
 
-fn add_water(out: &mut Vec<WorldVertex>, center: V3) {
-    let n = 6;
+fn add_water(out: &mut Vec<WorldVertex>, center: V3, time: f32) {
+    let n = 8;
     let size = 1800.0;
     let cell = size / n as f32;
     let x0 = center.x - size * 0.5;
     let z0 = center.z - size * 0.5;
-    let y = 0.025;
     for j in 0..n {
         for i in 0..n {
-            let c = if (i + j) % 2 == 0 { [0.045, 0.21, 0.40, 0.82] } else { [0.05, 0.235, 0.44, 0.82] };
-            let a = V3::new(x0 + i as f32 * cell, y, z0 + j as f32 * cell);
-            let b = V3::new(a.x + cell, y, a.z);
-            let d = V3::new(a.x + cell, y, a.z + cell);
-            let e = V3::new(a.x, y, a.z + cell);
+            let wx = x0 + i as f32 * cell;
+            let wz = z0 + j as f32 * cell;
+            let phase = time * 1.6 + wx * 0.07 + wz * 0.09;
+            let y = (phase.sin() * 0.18 + (wx * 0.03 + wz * 0.05 + time * 0.9).sin() * 0.12).max(-0.4);
+            let c = if (i + j) % 2 == 0 {
+                [0.06, 0.28, 0.52, 0.84]
+            } else {
+                [0.07, 0.31, 0.56, 0.84]
+            };
+            let a = V3::new(wx, y, wz);
+            let b = V3::new(wx + cell, y, wz);
+            let d = V3::new(wx + cell, y, wz + cell);
+            let e = V3::new(wx, y, wz + cell);
             add_quad_flat(out, a, b, d, e, c, V3::UP);
         }
     }
@@ -1434,7 +1441,7 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
     world::add_sky_isles(opaque, focus.x, focus.z, 2);
 
     // Water surface first in the transparent list.
-    add_water(alpha, focus);
+    add_water(alpha, focus, g.time);
 
     let p = &g.player;
     let show_player = g.screen != Screen::Title && p.pos.y.is_finite();

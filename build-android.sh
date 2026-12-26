@@ -41,7 +41,7 @@ mkdir -p "$OUT" "$DIST"
 "$BUILD_TOOLS/aapt2" compile --dir res -o "$OUT/res.zip"
 "$BUILD_TOOLS/aapt2" link -o "$OUT/base.apk" \
   -I "$PLATFORM_JAR" --manifest AndroidManifest.xml "$OUT/res.zip" \
-  --min-sdk-version 26 --target-sdk-version 35 --version-code 24 --version-name 1.0.23
+  --min-sdk-version 26 --target-sdk-version 35 --version-code 25 --version-name 1.0.24
 
 for abi in $ABIS; do
   case "$abi" in
