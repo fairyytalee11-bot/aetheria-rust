@@ -391,3 +391,60 @@ fn title_world_size_and_isles_cycle_and_save() {
     assert_eq!(od.world_size, 3);
     assert_eq!(od.isles, 1);
 }
+
+#[test]
+fn wildlife_species_registry_spawn_and_combat() {
+    use aetheria::mobs;
+    assert_eq!(mobs::SPECIES_N, 44, "the HTML table has 44 species");
+    let count = |d: u8| mobs::SPECIES.iter().filter(|s| s.dom == d).count();
+    assert_eq!(count(mobs::LAND), 20);
+    assert_eq!(count(mobs::AIR), 14);
+    assert_eq!(count(mobs::WATER), 10);
+    // A few rows match the HTML stats exactly.
+    let wolf = mobs::SPECIES.iter().find(|s| s.name == "Gray Wolf").unwrap();
+    assert_eq!((wolf.hp, wolf.size, wolf.beh), (48.0, 1.05, mobs::AGGRO));
+    assert_eq!((wolf.c1[0] * 255.0).round() as i32, 0x7A);
+    let whale = mobs::SPECIES.iter().find(|s| s.name == "Cloud Whale").unwrap();
+    assert_eq!((whale.hp, whale.dom, whale.size), (500.0, mobs::AIR, 7.0));
+    let minnow = mobs::SPECIES.iter().find(|s| s.name == "Silver Minnow").unwrap();
+    assert!(minnow.school && minnow.dom == mobs::WATER);
+
+    // Spawning: after a few seconds wildlife appears around the player.
+    let mut g = new_world(3);
+    step(&mut g, 10.0);
+    assert!(!g.mobs.is_empty(), "no wildlife spawned");
+    assert!(g.mobs.iter().any(|m| m.alive), "no alive wildlife");
+
+    // Combat: put a Meadow Hare right in front of the player and kill it.
+    g.mobs.clear();
+    let (px, pz) = (g.player.pos.x, g.player.pos.z);
+    let hx = px + 2.0;
+    let mut zero = || 0.5f32;
+    let mut hare = mobs::spawn(0, hx, pz, world::floor_at(hx, pz), &mut zero);
+    hare.stun = 99.0; // hold it still for the test
+    g.mobs.push(hare);
+    g.player.pos = V3::new(px, world::floor_at(px, pz) + 0.05, pz);
+    g.player.yaw = std::f32::consts::FRAC_PI_2; // face +X
+    g.cam_yaw = g.player.yaw;
+    let (xp0, lvl0, k0) = (g.player.xp, g.player.lvl, g.player.kills);
+    let (ax, ay) = btn_pos(&g, Btn::Attack);
+    g.pointer_down(1, ax, ay);
+    step(&mut g, 1.6);
+    g.pointer_up(1);
+    assert_eq!(g.player.kills, k0 + 1, "attack did not kill the hare");
+    assert!(!g.mobs[0].alive, "hare should be dead");
+    assert!(g.player.xp > xp0 || g.player.lvl > lvl0, "mob kill gave no experience");
+
+    // Aggro: a Gray Wolf chases and bites the player.
+    g.mobs.clear();
+    g.player.hp = hp_max(g.player.lvl);
+    g.player.invuln = 0.0;
+    g.player.dead_t = 0.0;
+    let mut wolf_m = mobs::spawn(4, px + 2.5, pz, world::floor_at(px + 2.5, pz), &mut zero);
+    wolf_m.yaw = -std::f32::consts::FRAC_PI_2;
+    g.mobs.push(wolf_m);
+    step(&mut g, 2.0);
+    let hp_max_now = hp_max(g.player.lvl);
+    assert!(g.mobs[0].st == mobs::ST_CHASE || !g.mobs[0].alive, "wolf did not chase the player");
+    assert!(g.player.hp < hp_max_now, "wolf did not bite the player (hp {} of {})", g.player.hp, hp_max_now);
+}

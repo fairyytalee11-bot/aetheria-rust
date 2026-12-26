@@ -51,6 +51,10 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
   density LOW, MEDIUM or HIGH. Both options are stored in the save file.
 - HTML goblin camps: 4 to 6 goblins per camp (Goblin Scout 48 HP, Goblin Brute 150 HP, Goblin Shaman 62 HP
   with ranged bolts), 90 second respawn. Wild scouts, brutes, shamans and gloom wisps also roam the world.
+- The 44 wild species from the HTML table: 20 land, 14 air and 10 water animals. Each has the HTML size, colors,
+  health, speed and behavior (passive, skittish or aggressive). They spawn by height and biome around the player.
+  Skittish animals flee when you come close. Aggressive animals chase and bite. You can fight them for
+  experience and loot. Minnows spawn in small schools.
 - Loot, potions, gold, experience, levels 1-40 and ranks E-S.
 - Waystones that heal and save. The game saves when you rest, use Save Game, or leave the app.
 - Day and night sky, fog, water, animated trees, grass and sky islands.
@@ -79,8 +83,8 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 
 - **No audio.** The original music and sound effects are not ported.
 - **Not a complete port yet.** `orig.html` is about 660 KB of Three.js code with many bespoke assets and scenes.
-  The Rust version now uses the HTML element/skill registry and the HTML goblin camp rules, but the 44 mob species,
-  bosses and colossi, the World Tree and dungeon system, the title-screen graphics preset, JSON v2 save files
+  The Rust version now uses the HTML element/skill registry, the HTML goblin camp rules and the 44 wild species,
+  but bosses and colossi, the World Tree and dungeon system, the title-screen graphics preset, JSON v2 save files
   and the HTML models, animations and effects are not all ported. The save file is still the Rust text format.
   The title screen has world size and flying-island density selectors.
 - Only touch is supported. There is no keyboard, gamepad or mouse mapping.
@@ -88,10 +92,11 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 
 ## How it was checked
 
-- `cargo test --test gameplay` passes 9 host tests: world mesh validity; title, new world, joystick, jump and
+- `cargo test --test gameplay` passes 10 host tests: world mesh validity; title, new world, joystick, jump and
   flight; dialogue, quest accept, reward, waystone rest, save file round trip, pause and quit; combat, element
-  switch, skill and potion; death returning to the waypoint; charge and super skills; goblin camp crews; and
-  joystick left/right matching the screen direction; and title world size / isles options with save round trip.
+  switch, skill and potion; death returning to the waypoint; charge and super skills; goblin camp crews;
+  joystick left/right matching the screen direction; title world size / isles options with save round trip;
+  and the wildlife registry, spawning, combat and aggression.
 - `./build-android.sh` compiles both ABIs and produces a signed APK. `apksigner verify` reports valid v2 and v3
   signatures. `zipalign -c -P 16` passes. `aapt2 dump badging` shows the expected package, label, icon,
   SDK levels, GLES 2.0 feature and both native ABIs.
@@ -117,7 +122,8 @@ python3 tools/ppm2png.py out.ppm                # make out.png without extra Pyt
 | Path | Purpose |
 | --- | --- |
 | `src/world.rs` | Noise, terrain, biomes, sites, Dawnrest, landmarks, sky palette, chunk meshes, colliders |
-| `src/game.rs` | Game state, physics, combat, AI, quest, loot, skills, input, saving |
+| `src/game.rs` | Game state, physics, combat, AI, quest, loot, skills, wildlife, input, saving |
+| `src/mobs.rs` | The 44 HTML wild species and their spawn and behavior rules |
 | `src/hud.rs` | Title, HUD, minimap, pause, dialogue, banners and sky drawing |
 | `src/ui.rs`, `src/font.rs` | Triangle UI batch, panels, buttons, bars and the vector stroke font |
 | `src/mesh.rs` | Small indexed mesh builder for low-poly world and character models |

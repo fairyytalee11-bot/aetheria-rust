@@ -638,6 +638,17 @@ fn draw_minimap(g: &Game, ui: &mut UiBatch) {
             ui.circle(mx, my, rr * 0.42, [1.0, 0.88, 0.82, 0.9], 6);
         }
     }
+    // wild mobs as small colored dots
+    for m in &g.mobs {
+        if !m.alive {
+            continue;
+        }
+        let (mx, my, inside) = to_map(m.pos.x, m.pos.z);
+        if inside {
+            let c = m.sp().c1;
+            ui.circle(mx, my, 1.9 * s, [c[0], c[1], c[2], 0.9], 6);
+        }
+    }
     // player arrow (north-up map; camera rotation is not applied)
     let fx = p.yaw.sin();
     let fz = p.yaw.cos();

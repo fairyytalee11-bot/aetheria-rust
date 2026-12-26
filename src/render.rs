@@ -6,6 +6,7 @@
 use crate::game::{EKind, Game, Player, Screen};
 use crate::math::{clamp, lerp, rgba, Mat4, V3};
 use crate::mesh::{MeshBuilder, WorldVertex};
+use crate::mobs;
 use crate::ui::{UiBatch, UiVertex};
 use crate::world;
 use std::collections::HashMap;
@@ -833,6 +834,293 @@ fn build_npc(out: &mut Vec<WorldVertex>, pos: V3, yaw: f32, time: f32, marker: b
     }
 }
 
+/// Wild mobs from the HTML SPECIES registry, built from simple low-poly parts per body plan.
+fn build_mob(out: &mut Vec<WorldVertex>, m: &mobs::Mob, flash: f32, scale: f32) {
+    let sp = m.sp();
+    let mut mb = MeshBuilder::new();
+    let base = m.pos;
+    let f = V3::new(m.yaw.sin(), 0.0, m.yaw.cos());
+    let r = V3::new(m.yaw.cos(), 0.0, -m.yaw.sin());
+    let u = V3::UP;
+    let c1 = lighten([sp.c1[0], sp.c1[1], sp.c1[2], 1.0], flash * 0.6);
+    let c2 = lighten([sp.c2[0], sp.c2[1], sp.c2[2], 1.0], flash * 0.6);
+    let dk = lighten([sp.c1[0] * 0.55, sp.c1[1] * 0.55, sp.c1[2] * 0.55, 1.0], flash * 0.4);
+    let eye = [0.03, 0.03, 0.03, 1.0];
+    let sc = scale;
+    let ph = m.phase;
+    let off = |lx: f32, ly: f32, lz: f32| base + r * (lx * sc) + u * (ly * sc) + f * (lz * sc);
+    let ell = |mb: &mut MeshBuilder, lx: f32, ly: f32, lz: f32, rx: f32, ry: f32, rz: f32, col: [f32; 4]| {
+        mb.ellipsoid(off(lx, ly, lz), V3::new(rx * sc, ry * sc, rz * sc), 7, 4, col, m.yaw);
+    };
+    match sp.plan {
+        "quad" => {
+            let l = if sp.long { 1.15 } else { 1.0 };
+            let fat = if sp.fat { 1.25 } else { 1.0 };
+            ell(&mut mb, 0.0, 0.72 * l, 0.0, 0.41 * fat, 0.39 * fat, 0.75 * l * if sp.lizard { 1.2 } else { 1.0 }, c1);
+            if sp.fluff {
+                for i in 0..7 {
+                    let a = i as f32 * 0.9;
+                    ell(&mut mb, a.cos() * 0.3, 0.8 + (i as f32 * 2.0).sin() * 0.12, (i as f32 * 1.7).sin() * 0.5, 0.24, 0.24, 0.24, lighten(c1, 0.06));
+                }
+            }
+            ell(&mut mb, 0.0, 0.96 * l, 0.8, 0.25, 0.26, 0.30, c1);
+            ell(&mut mb, 0.0, 0.88 * l, 1.1, 0.13, 0.12, 0.19, c2);
+            if !sp.lizard {
+                ell(&mut mb, 0.0, 0.96 * l, 1.24, 0.07, 0.07, 0.07, dk);
+            }
+            ell(&mut mb, 0.13, 1.03 * l, 0.98, 0.045, 0.045, 0.045, eye);
+            ell(&mut mb, -0.13, 1.03 * l, 0.98, 0.045, 0.045, 0.045, eye);
+            if sp.ears > 0 {
+                let h = if sp.ears == 2 { 0.42 } else { 0.24 };
+                for sx in [-1.0f32, 1.0] {
+                    mb.beam(off(sx * 0.14, 1.12 * l, 0.72), off(sx * (0.14 + h * 0.25), 1.2 * l + h, 0.72), 0.075 * sc, c1);
+                }
+            }
+            match sp.horn {
+                1 => {
+                    for sx in [-1.0f32, 1.0] {
+                        mb.beam(off(sx * 0.1, 1.2 * l, 0.72), off(sx * 0.3, 1.55 * l, 0.72), 0.045 * sc, c2);
+                        mb.beam(off(sx * 0.3, 1.55 * l, 0.72), off(sx * 0.1, 1.82 * l, 0.72), 0.035 * sc, c2);
+                    }
+                }
+                4 => {
+                    mb.beam(off(0.0, 1.15 * l, 1.05), off(0.0, 1.5 * l, 1.35), 0.10 * sc, c2);
+                }
+                2 | 3 | 5 => {
+                    for sx in [-1.0f32, 1.0] {
+                        mb.beam(off(sx * 0.12, 1.2 * l, 0.75), off(sx * 0.3, 1.68 * l, 0.75), 0.06 * sc, c2);
+                    }
+                }
+                _ => {}
+            }
+            if sp.tusk {
+                for sx in [-1.0f32, 1.0] {
+                    mb.beam(off(sx * 0.1, 0.84 * l, 1.1), off(sx * 0.16, 1.06 * l, 1.3), 0.035 * sc, c2);
+                }
+            }
+            for (lx, lz) in [(-0.28f32, 0.5f32), (0.28, 0.5), (-0.28, -0.5), (0.28, -0.5)] {
+                let gait = if m.alive && m.st != mobs::ST_WANDER { (ph * 8.0 + lx * 4.0).sin() * 0.08 } else { 0.0 };
+                mb.beam(off(lx, 0.5 * l, lz), off(lx + gait, 0.02, lz + gait * 0.5), 0.085 * sc, dk);
+            }
+            if sp.tail > 0.0 {
+                let tl = sp.tail;
+                mb.beam(off(0.0, 0.72 * l, -0.62), off(0.0, 0.72 * l + if sp.lizard { 0.08 } else { 0.3 * tl }, -0.68 - tl * 0.8), 0.10 * sc, if sp.lizard { c1 } else { c2 });
+            }
+        }
+        "bird" => {
+            let big = if sp.long { 1.3 } else { 1.0 };
+            let flap = if m.alive { (ph * 6.0).sin() * 0.28 } else { 0.0 };
+            ell(&mut mb, 0.0, 0.0, 0.0, 0.20, 0.16, 0.30, c1);
+            ell(&mut mb, 0.0, 0.12, 0.32, 0.12, 0.12, 0.12, c1);
+            if sp.owl {
+                ell(&mut mb, 0.0, 0.14, 0.30, 0.14, 0.14, 0.14, c1);
+                for sx in [-1.0f32, 1.0] {
+                    ell(&mut mb, sx * 0.07, 0.17, 0.42, 0.06, 0.06, 0.04, [1.0, 0.8, 0.1, 1.0]);
+                }
+                mb.beam(off(0.0, 0.10, 0.45), off(0.0, 0.03, 0.56), 0.03 * sc, dk);
+            } else {
+                let bl = if sp.beak { 0.24 } else { 0.14 };
+                mb.beam(off(0.0, 0.12, 0.44), off(0.0, 0.08, 0.44 + bl), 0.035 * sc, [1.0, 0.7, 0.2, 1.0]);
+            }
+            if sp.long {
+                mb.beam(off(0.0, -0.05, 0.22), off(0.0, -0.35, 0.42), 0.035 * sc, c1);
+                mb.beam(off(0.06, -0.4, 0.1), off(0.06, -0.05, 0.36), 0.02 * sc, dk);
+                mb.beam(off(-0.06, -0.4, 0.1), off(-0.06, -0.05, 0.36), 0.02 * sc, dk);
+            }
+            for sx in [-1.0f32, 1.0] {
+                mb.box_axes(off(sx * 0.55 * big, 0.02 + flap * 0.5, -0.02), r * (0.52 * big * sc), u * (0.04 * sc), f * (0.25 * sc), c1);
+            }
+            ell(&mut mb, 0.0, 0.0, -0.36, 0.12, 0.05, 0.20, c2);
+        }
+        "bat" => {
+            let flap = (ph * 9.0).sin() * 0.25;
+            ell(&mut mb, 0.0, 0.0, 0.0, 0.15, 0.14, 0.20, c1);
+            ell(&mut mb, 0.0, 0.06, 0.20, 0.10, 0.10, 0.10, c1);
+            for sx in [-1.0f32, 1.0] {
+                mb.beam(off(sx * 0.06, 0.14, 0.22), off(sx * 0.12, 0.30, 0.20), 0.035 * sc, c1);
+                ell(&mut mb, sx * 0.04, 0.08, 0.30, 0.025, 0.025, 0.025, [1.0, 0.2, 0.2, 1.0]);
+                mb.box_axes(off(sx * 0.55, 0.1 + flap, -0.05), r * (0.46 * sc), u * (0.045 * sc), f * (0.26 * sc), c1);
+            }
+        }
+        "butterfly" => {
+            let flap = (ph * 14.0).sin() * 0.45;
+            mb.beam(off(0.0, 0.0, 0.18), off(0.0, 0.0, -0.22), 0.03 * sc, [0.1, 0.08, 0.06, 1.0]);
+            for sx in [-1.0f32, 1.0] {
+                let wy = flap.abs() * 0.3;
+                mb.box_axes(off(sx * 0.34, wy, 0.08), r * (0.34 * sc), u * (0.03 * sc), f * (0.18 * sc), c1);
+                mb.box_axes(off(sx * 0.22, wy, -0.22), r * (0.22 * sc), u * (0.03 * sc), f * (0.17 * sc), c2);
+            }
+        }
+        "dragonfly" => {
+            let flap = (ph * 18.0).sin() * 0.5;
+            mb.beam(off(0.0, 0.0, 0.55), off(0.0, 0.0, -0.75), 0.035 * sc, c1);
+            ell(&mut mb, 0.0, 0.0, 0.60, 0.07, 0.07, 0.08, c2);
+            for sx in [-1.0f32, 1.0] {
+                for z in [0.10f32, -0.12] {
+                    mb.box_axes(off(sx * 0.36, flap * 0.2, z), r * (0.34 * sc), u * (0.025 * sc), f * (0.09 * sc), c2);
+                }
+            }
+        }
+        "wisp" => {
+            ell(&mut mb, 0.0, 0.0, 0.0, 0.14, 0.14, 0.14, c1);
+            ell(&mut mb, 0.0, 0.0, 0.0, 0.24, 0.24, 0.24, [sp.c1[0], sp.c1[1], sp.c1[2], 0.45]);
+            for sx in [-1.0f32, 1.0] {
+                mb.box_axes(off(sx * 0.2, 0.06, 0.0), r * (0.16 * sc), u * (0.025 * sc), f * (0.05 * sc), c2);
+            }
+        }
+        "whale" => {
+            ell(&mut mb, 0.0, 0.0, 0.0, 0.43, 0.40, 1.10, c1);
+            ell(&mut mb, 0.0, -0.12, 0.70, 0.42, 0.20, 0.45, c2);
+            ell(&mut mb, 0.24, 0.12, 0.85, 0.05, 0.05, 0.05, eye);
+            ell(&mut mb, -0.24, 0.12, 0.85, 0.05, 0.05, 0.05, eye);
+            for sx in [-1.0f32, 1.0] {
+                mb.beam(off(sx * 0.4, -0.2, 0.15), off(sx * 1.30, -0.2, 0.0), 0.11 * sc, c1);
+                mb.box_axes(off(sx * 0.62, 0.12, -0.9), r * (0.50 * sc), u * (0.035 * sc), f * (0.45 * sc), c2);
+            }
+            mb.box_axes(off(0.0, 0.35, -1.25), r * (0.035 * sc), u * (0.55 * sc), f * (0.45 * sc), c1);
+            for i in 0..4 {
+                let z = 0.3 - i as f32 * 0.35;
+                mb.beam(off(0.0, 0.38, z), off(0.0, 0.68, z - 0.05), 0.04 * sc, c2);
+            }
+        }
+        "wyvern" => {
+            let flap = (ph * 6.0).sin() * 0.35;
+            ell(&mut mb, 0.0, 0.0, 0.0, 0.255, 0.24, 0.48, c1);
+            ell(&mut mb, 0.0, 0.10, 0.52, 0.17, 0.17, 0.17, c1);
+            mb.beam(off(0.0, 0.04, 0.68), off(0.0, 0.0, 0.98), 0.09 * sc, c2);
+            for sx in [-1.0f32, 1.0] {
+                mb.beam(off(sx * 0.10, 0.20, 0.50), off(sx * 0.18, 0.48, 0.42), 0.035 * sc, c2);
+                ell(&mut mb, sx * 0.08, 0.14, 0.65, 0.035, 0.035, 0.035, [1.0, 0.9, 0.2, 1.0]);
+                mb.box_axes(off(sx * 0.85, 0.22 + flap, -0.10), r * (0.62 * sc), u * (0.06 * sc), f * (0.36 * sc), c1);
+                mb.box_axes(off(sx * 0.62, 0.30 + flap * 1.5, -0.20), r * (0.34 * sc), u * (0.045 * sc), f * (0.20 * sc), c2);
+            }
+            mb.beam(off(0.0, 0.0, -0.45), off(0.0, 0.04, -1.40), 0.11 * sc, c1);
+            mb.beam(off(0.0, 0.04, -1.40), off(0.0, 0.04, -1.62), 0.06 * sc, c2);
+        }
+        "ray" => {
+            let flap = (ph * 3.0).sin() * 0.18;
+            ell(&mut mb, 0.0, 0.0, 0.0, 0.30, 0.09, 0.36, c1);
+            for sx in [-1.0f32, 1.0] {
+                mb.box_axes(off(sx * 0.78, flap * sx, -0.08), r * (0.50 * sc), u * (0.035 * sc), f * (0.42 * sc), c1);
+                ell(&mut mb, sx * 0.12, 0.08, 0.40, 0.04, 0.04, 0.04, eye);
+            }
+            mb.beam(off(0.0, -0.02, -0.30), off(0.0, -0.02, -1.50), 0.03 * sc, dk);
+        }
+        "jelly" => {
+            let k = if sp.squid { 0.7 } else { 1.0 };
+            ell(&mut mb, 0.0, 0.20, 0.0, 0.48 * k, if sp.squid { 0.65 } else { 0.40 }, 0.48 * k, c1);
+            ell(&mut mb, 0.0, 0.25, 0.0, 0.36 * k, if sp.squid { 0.55 } else { 0.30 }, 0.36 * k, c2);
+            for i in 0..8 {
+                let a = i as f32 / 8.0 * std::f32::consts::TAU;
+                let len = if sp.squid { 0.9 } else { 1.0 + (i % 2) as f32 * 0.5 };
+                let wob = (ph * 2.0 + i as f32).sin() * 0.12;
+                let top = off(a.cos() * 0.25, 0.0, a.sin() * 0.25);
+                let by = if sp.squid { -0.7 } else { -0.9 - (i % 2) as f32 * 0.4 } - len * 0.2;
+                let bot = off(a.cos() * (0.25 + wob), by, a.sin() * (0.25 + wob));
+                mb.beam(top, bot, 0.03 * sc, c2);
+            }
+        }
+        "fish" => {
+            let l = if sp.long { 1.4 } else { 1.0 };
+            let wag = (ph * 8.0).sin() * 0.15;
+            ell(&mut mb, 0.0, 0.0, 0.0, 0.16, 0.19, 0.48 * l, c1);
+            ell(&mut mb, 0.0, -0.03, -0.10 * l, 0.11, 0.13, 0.42 * l, c2);
+            mb.box_axes(off(wag, 0.0, -0.62 * l), r * (0.03 * sc), u * (0.22 * sc), f * (0.18 * sc), c1);
+            mb.box_axes(off(0.0, 0.24, -0.05 * l), r * (0.025 * sc), u * (0.14 * sc), f * (0.16 * l * sc), c2);
+            ell(&mut mb, 0.11, 0.05, 0.34 * l, 0.04, 0.04, 0.04, eye);
+            ell(&mut mb, -0.11, 0.05, 0.34 * l, 0.04, 0.04, 0.04, eye);
+            for sx in [-1.0f32, 1.0] {
+                mb.beam(off(sx * 0.10, -0.12, 0.10), off(sx * 0.32, -0.24, -0.12), 0.03 * sc, c2);
+            }
+        }
+        "snake" => {
+            let n = 9;
+            for i in 0..n {
+                let t = i as f32 / (n - 1) as f32;
+                let r0 = 0.09 * (1.0 - t * 0.6) + 0.03;
+                let wig = (ph * 5.0 + t * 5.0).sin() * 0.22 * t.max(0.1);
+                ell(&mut mb, wig, 0.08 + t * 0.06, 0.8 - t * 1.6, r0 * 1.2, r0, r0 * 1.2, if i % 2 == 0 { c1 } else { c2 });
+            }
+            ell(&mut mb, 0.0, 0.10, 0.86, 0.10, 0.08, 0.11, c1);
+            ell(&mut mb, 0.05, 0.14, 0.93, 0.025, 0.025, 0.025, [1.0, 0.9, 0.0, 1.0]);
+            ell(&mut mb, -0.05, 0.14, 0.93, 0.025, 0.025, 0.025, [1.0, 0.9, 0.0, 1.0]);
+        }
+        "turtle" => {
+            ell(&mut mb, 0.0, 0.32, 0.0, 0.42, 0.27, 0.50, c1);
+            ell(&mut mb, 0.0, 0.42, 0.0, 0.34, 0.16, 0.40, c2);
+            ell(&mut mb, 0.0, 0.25, 0.55, 0.14, 0.12, 0.15, c2);
+            for (lx, lz) in [(-0.3f32, 0.3f32), (0.3, 0.3), (-0.3, -0.3), (0.3, -0.3)] {
+                let paddle = if m.alive && sp.swim { (ph * 3.0 + lx * 3.0).sin() * 0.12 } else { 0.0 };
+                ell(&mut mb, lx, 0.10, lz + paddle, 0.12, 0.07, 0.18, c2);
+            }
+        }
+        "frog" => {
+            ell(&mut mb, 0.0, 0.28, 0.0, 0.30, 0.22, 0.33, c1);
+            for sx in [-1.0f32, 1.0] {
+                ell(&mut mb, sx * 0.14, 0.50, 0.20, 0.10, 0.10, 0.10, c2);
+                ell(&mut mb, sx * 0.14, 0.53, 0.27, 0.04, 0.04, 0.04, eye);
+                ell(&mut mb, sx * 0.30, 0.10, -0.20, 0.10, 0.08, 0.18, c1);
+                ell(&mut mb, sx * 0.22, 0.06, 0.30, 0.06, 0.05, 0.09, c1);
+            }
+        }
+        "slime" => {
+            let sq = if m.alive { (ph * 4.0).sin() * 0.12 } else { 0.0 };
+            ell(&mut mb, 0.0, 0.35, 0.0, 0.50, 0.36 * (1.0 + sq), 0.50 * (1.0 - sq * 0.5), c1);
+            ell(&mut mb, 0.0, 0.38, 0.0, 0.36, 0.25, 0.36, c2);
+            ell(&mut mb, 0.16, 0.50, 0.34, 0.06, 0.07, 0.05, eye);
+            ell(&mut mb, -0.16, 0.50, 0.34, 0.06, 0.07, 0.05, eye);
+        }
+        "beetle" => {
+            ell(&mut mb, 0.0, 0.34, 0.0, 0.36, 0.26, 0.50, c1);
+            ell(&mut mb, 0.0, 0.48, -0.05, 0.32, 0.18, 0.44, c2);
+            ell(&mut mb, 0.0, 0.30, 0.52, 0.20, 0.16, 0.16, dk);
+            for sx in [-1.0f32, 1.0] {
+                for (k, lz) in [0.30f32, 0.0, -0.30].iter().enumerate() {
+                    let w = (ph * 10.0 + k as f32 * 2.0).sin() * 0.06;
+                    mb.beam(off(sx * 0.30, 0.20, *lz), off(sx * (0.58 + w), 0.0, *lz + w), 0.035 * sc, dk);
+                }
+            }
+        }
+        "scorpion" => {
+            ell(&mut mb, 0.0, 0.30, 0.0, 0.30, 0.20, 0.48, c1);
+            let mut prev = off(0.0, 0.34, -0.42);
+            for i in 1..6 {
+                let a = i as f32 / 5.0 * std::f32::consts::PI * 0.85;
+                let p = off((ph * 3.0 + i as f32).sin() * 0.05, 0.34 + a.sin() * 0.75, -0.42 - a.cos() * 0.55 + a.sin() * 0.2);
+                mb.beam(prev, p, 0.07 * sc, if i % 2 == 0 { c1 } else { c2 });
+                prev = p;
+            }
+            let st = off(0.0, 0.95, -0.30);
+            mb.beam(prev, st + f * 0.25, 0.05 * sc, c2);
+            for sx in [-1.0f32, 1.0] {
+                mb.beam(off(sx * 0.20, 0.26, 0.38), off(sx * 0.42, 0.22, 0.66), 0.08 * sc, c1);
+                mb.beam(off(sx * 0.42, 0.22, 0.66), off(sx * 0.30, 0.20, 0.92), 0.06 * sc, c2);
+                for (k, lz) in [0.25f32, 0.0, -0.25].iter().enumerate() {
+                    let w = (ph * 8.0 + k as f32 * 2.0).sin() * 0.05;
+                    mb.beam(off(sx * 0.25, 0.20, *lz), off(sx * (0.52 + w), 0.0, *lz + w), 0.03 * sc, dk);
+                }
+            }
+        }
+        "crab" => {
+            ell(&mut mb, 0.0, 0.26, 0.0, 0.42, 0.20, 0.36, c1);
+            for sx in [-1.0f32, 1.0] {
+                mb.beam(off(sx * 0.12, 0.40, 0.18), off(sx * 0.14, 0.54, 0.20), 0.03 * sc, c1);
+                ell(&mut mb, sx * 0.14, 0.56, 0.21, 0.05, 0.05, 0.05, eye);
+                mb.beam(off(sx * 0.36, 0.24, 0.22), off(sx * 0.60, 0.28, 0.46), 0.05 * sc, c1);
+                ell(&mut mb, sx * 0.62, 0.30, 0.54, 0.14, 0.09, 0.16, c2);
+                for (k, lz) in [0.15f32, -0.05, -0.25].iter().enumerate() {
+                    let w = (ph * 9.0 + k as f32 * 1.7).sin() * 0.05;
+                    mb.beam(off(sx * 0.36, 0.18, *lz), off(sx * (0.62 + w), 0.02, *lz + w), 0.03 * sc, dk);
+                }
+            }
+        }
+        _ => {
+            ell(&mut mb, 0.0, 0.35, 0.0, 0.4, 0.35, 0.4, c1);
+        }
+    }
+    add_mb(out, mb);
+}
+
 fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldVertex>) {
     let focus = g.focus_point();
     let cam_f = (g.cam_target - g.cam_pos).norm();
@@ -892,6 +1180,27 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
             // warning spark above a foe that is about to strike
             let c = if e.kind == EKind::Wisp { [0.72, 0.48, 1.0, 0.85] } else { [1.0, 0.40, 0.30, 0.85] };
             add_billboard(alpha, e.pos + V3::new(0.0, e.height + 0.35, 0.0), cam_r, cam_u, 0.9 + 0.2 * (g.time * 18.0).sin(), c);
+        }
+    }
+
+    // Wild mobs.
+    for m in &g.mobs {
+        let sp = m.sp();
+        if m.pos.dist_xz(g.cam_pos) > 150.0 && sp.size < 3.0 {
+            continue;
+        }
+        let mut sc = m.scale;
+        if !m.alive {
+            sc *= (1.0 - ((m.death_t - 0.6).max(0.0) * 2.5)).max(0.0);
+        }
+        if sc <= 0.01 {
+            continue;
+        }
+        let flash = clamp(m.hit_t / 0.24, 0.0, 1.0);
+        build_mob(opaque, m, flash, sc);
+        if m.alive && sp.dom == mobs::LAND {
+            let fl = world::floor_at(m.pos.x, m.pos.z);
+            add_shadow(alpha, m.pos.x, m.pos.z, fl + 0.06, (0.38 * sp.size).clamp(0.12, 2.2), (0.34 * sp.size).clamp(0.12, 2.0), 0.24);
         }
     }
 

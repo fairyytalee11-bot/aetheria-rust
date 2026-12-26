@@ -5,6 +5,7 @@ pub mod game;
 pub mod hud;
 pub mod math;
 pub mod mesh;
+pub mod mobs;
 pub mod ui;
 pub mod world;
 

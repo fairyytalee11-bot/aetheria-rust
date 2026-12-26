@@ -1,6 +1,7 @@
 //! Core game state, simulation, combat, saving and touch input.
 
 use crate::math::{clamp, damp, damp_ang, lerp, smoothstep, Mat4, V2, V3};
+use crate::mobs::{self, Mob};
 use crate::ui::{self, Btn, UiBatch};
 use crate::world::{self, BoxCollider, Site, SkyPalette};
 
@@ -356,7 +357,7 @@ pub struct SaveData {
     pub qkills: u32,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Rng64(u64);
 impl Rng64 {
     fn new(seed: u64) -> Self {
@@ -393,6 +394,8 @@ pub struct Game {
     pending_save: Option<SaveData>,
     pub player: Player,
     pub enemies: Vec<Enemy>,
+    pub mobs: Vec<Mob>,
+    mob_spawn_t: f32,
     pub projectiles: Vec<Projectile>,
     pub loot: Vec<Loot>,
     pub particles: Vec<Particle>,
@@ -463,6 +466,8 @@ impl Game {
             pending_save: None,
             player: Player::default(),
             enemies: Vec::new(),
+            mobs: Vec::new(),
+            mob_spawn_t: 0.0,
             projectiles: Vec::new(),
             loot: Vec::new(),
             particles: Vec::new(),
@@ -539,6 +544,8 @@ impl Game {
         self.spawn_yaw = (site.x - sx).atan2(site.z - sz);
         self.dawn_site = site;
         self.enemies.clear();
+        self.mobs.clear();
+        self.mob_spawn_t = 0.0;
         self.projectiles.clear();
         self.loot.clear();
         self.particles.clear();
@@ -1123,6 +1130,16 @@ impl Game {
                 face = (e.pos.x - self.player.pos.x).atan2(e.pos.z - self.player.pos.z);
             }
         }
+        for m in &self.mobs {
+            if !m.alive {
+                continue;
+            }
+            let d = m.pos.dist_xz(self.player.pos);
+            if d < best && (m.pos.y - self.player.pos.y).abs() < 7.0 {
+                best = d;
+                face = (m.pos.x - self.player.pos.x).atan2(m.pos.z - self.player.pos.z);
+            }
+        }
         if best >= 7.0 {
             let (j, cy) = (self.joy, self.cam_yaw);
             let f = V2::new(cy.sin(), cy.cos());
@@ -1170,7 +1187,27 @@ impl Game {
             }
             hits.push((i, dmg, V2::new(dx / l, dz / l), knock, dot));
         }
-        if hits.is_empty() {
+        let mut mob_hits = Vec::new();
+        for (i, m) in self.mobs.iter().enumerate() {
+            if !m.alive {
+                continue;
+            }
+            let dx = m.pos.x - self.player.pos.x;
+            let dz = m.pos.z - self.player.pos.z;
+            let l = (dx * dx + dz * dz).sqrt().max(0.001);
+            if l - m.rad > rng {
+                continue;
+            }
+            if (m.pos.y - self.player.pos.y).abs() > 5.5 + m.sp().size * 1.1 {
+                continue;
+            }
+            let dot = clamp((dx * fx + dz * fz) / l, -1.0, 1.0);
+            if dot.acos() > arc + m.rad / l.max(1.0) * 0.35 {
+                continue;
+            }
+            mob_hits.push((i, V2::new(dx / l, dz / l), dot));
+        }
+        if hits.is_empty() && mob_hits.is_empty() {
             let p = self.player.pos + V3::new(fx * 1.8, 1.4, fz * 1.8);
             self.burst(p, 3, [1.0, 1.0, 1.0, 0.35], 2.5, 0.22, 0.12, 0.5, 0.0);
             return;
@@ -1181,6 +1218,66 @@ impl Game {
             let amount = base * dmg_mul(self.player.lvl) * if crit { 1.6 } else { 1.0 };
             self.hit_enemy(i, amount, dir, kn, heavy, [1.0, 0.88, 0.62, 1.0], crit);
         }
+        for (i, dir, _) in mob_hits {
+            let crit = self.rng.f() < 0.12 + rank_idx(self.player.lvl) as f32 * 0.02;
+            let amount = dmg * dmg_mul(self.player.lvl) * if crit { 1.6 } else { 1.0 };
+            self.hit_mob(i, amount, dir, knock);
+        }
+    }
+
+    /// Damage a wild mob. Small mobs are launched further; big ones barely move.
+    fn hit_mob(&mut self, idx: usize, dmg: f32, dir: V2, knock: f32) {
+        if idx >= self.mobs.len() || !self.mobs[idx].alive {
+            return;
+        }
+        let (pos, died) = {
+            let m = &mut self.mobs[idx];
+            let rolled = (dmg + 0.5).floor().max(1.0);
+            m.hp -= rolled;
+            m.hit_t = 0.24;
+            m.stun = m.stun.max(0.18);
+            let sp = m.sp();
+            let mass = sp.size.max(0.5) * if sp.dom == mobs::AIR && sp.size > 3.0 { 8.0 } else { 1.0 };
+            m.vel.x += dir.x * knock / mass;
+            m.vel.z += dir.y * knock / mass;
+            m.flee = 4.0;
+            (m.pos + V3::new(0.0, m.sp().size * 0.9, 0.0), m.hp <= 0.0)
+        };
+        self.floater(pos, format!("{:.0}", dmg), [1.0, 0.96, 0.88, 1.0], false);
+        self.burst(pos, 8, [1.0, 0.85, 0.6, 0.85], 5.0, 0.35, 0.22, 9.0, 1.5);
+        self.ring(pos, 0.25, 1.2, 0.24, [1.0, 0.86, 0.62, 0.6]);
+        if died {
+            self.kill_mob(idx);
+        }
+    }
+
+    fn kill_mob(&mut self, idx: usize) {
+        let (pos, xp, loot_n, seed) = {
+            let m = &mut self.mobs[idx];
+            m.alive = false;
+            m.death_t = 0.0;
+            m.st = mobs::ST_WANDER;
+            ((m.pos.x, world::floor_at(m.pos.x, m.pos.z), m.pos.z), m.xp, m.loot, m.seed)
+        };
+        let center = V3::new(pos.0, pos.1 + 0.6, pos.2);
+        self.player.kills += 1;
+        self.gain_xp(xp);
+        let n = (loot_n as i32).max(1);
+        for k in 0..n {
+            let roll = self.rng.f();
+            let kind = if roll < 0.14 { 1 } else if roll < 0.62 { 0 } else { 2 };
+            let a = self.rng.range(0.0, std::f32::consts::TAU);
+            let v = self.rng.range(1.2, 3.0);
+            self.loot.push(Loot {
+                pos: center + V3::new(self.rng.range(-0.3, 0.3), 0.3, self.rng.range(-0.3, 0.3)),
+                vel: V3::new(a.cos() * v, 4.0 + self.rng.range(0.0, 2.0) + k as f32, a.sin() * v),
+                kind,
+                t: 0.0,
+                life: 45.0,
+                spin: self.rng.range(0.0, 6.0) + seed as f32 * 0.001,
+            });
+        }
+        self.burst(center, 14, [1.0, 0.86, 0.55, 0.85], 6.0, 0.6, 0.26, 6.0, 1.5);
     }
 
     fn hit_enemy(&mut self, idx: usize, dmg: f32, dir: V2, knock: f32, heavy: f32, col: [f32; 4], crit: bool) {
@@ -1577,6 +1674,15 @@ impl Game {
                 }
             }
         }
+        for m in &self.mobs {
+            if m.alive {
+                let d = (m.pos.x - from.x).hypot(m.pos.z - from.y);
+                if d < best {
+                    best = d;
+                    out = Some(V2::new(m.pos.x, m.pos.z));
+                }
+            }
+        }
         out
     }
 
@@ -1628,6 +1734,19 @@ impl Game {
                 hits.push((i, V2::new(dx / l, dz / l)));
             }
         }
+        let mut mob_hits: Vec<(usize, V2)> = Vec::new();
+        for (i, m) in self.mobs.iter().enumerate() {
+            if !m.alive {
+                continue;
+            }
+            let dx = m.pos.x - b.pos.x;
+            let dz = m.pos.z - b.pos.z;
+            let d = (dx * dx + dz * dz).sqrt();
+            if d <= b.radius + m.rad && (m.pos.y - b.pos.y).abs() < 12.0 {
+                let l = d.max(0.01);
+                mob_hits.push((i, V2::new(dx / l, dz / l)));
+            }
+        }
         let dmg = b.dmg * dmg_mul(self.player.lvl);
         let heavy = 1.4 + b.big * 0.45;
         for (i, dir) in hits {
@@ -1635,6 +1754,9 @@ impl Game {
             if i < self.enemies.len() && b.slow > 0.0 {
                 self.enemies[i].slow_t = self.enemies[i].slow_t.max(b.slow);
             }
+        }
+        for (i, dir) in mob_hits {
+            self.hit_mob(i, dmg, dir, b.knock);
         }
         let c = b.color;
         self.ring(b.pos, 0.5, b.radius, 0.42 + b.big * 0.08, [c[0], c[1], c[2], 0.95]);
@@ -1802,6 +1924,7 @@ impl Game {
 
         self.update_player(dt);
         self.update_enemies(dt);
+        self.update_mobs(dt);
         self.update_booms(dt);
         self.update_projectiles(dt);
         if !self.player.fly && self.player.dodge_t <= 0.0 && self.player.on_ground && self.player.hp < hp_max(self.player.lvl) && self.time - self.player.last_hurt_t > 4.0 {
@@ -2398,6 +2521,87 @@ impl Game {
                 self.projectiles.push(s);
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Wild mobs: the HTML SPECIES system (44 species, land / air / water)
+    // -----------------------------------------------------------------------
+
+    fn update_mobs(&mut self, dt: f32) {
+        self.mob_manage(dt);
+        let pp = self.player.pos;
+        let alive = self.player.dead_t <= 0.0;
+        let lvl = self.player.lvl;
+        let mut rng = self.rng;
+        let mut bites: Vec<(f32, V2)> = Vec::new();
+        for m in self.mobs.iter_mut() {
+            let mut r = || rng.f();
+            if let Some(dmg) = mobs::step(m, dt, pp.x, pp.y, pp.z, alive, lvl, &mut r) {
+                if alive {
+                    bites.push((dmg, V2::new(m.pos.x, m.pos.z)));
+                }
+            }
+        }
+        self.rng = rng;
+        for (dmg, from) in bites {
+            self.hurt_player(dmg, Some(from), 6.0);
+        }
+    }
+
+    fn mob_manage(&mut self, dt: f32) {
+        const MAX_MOBS: usize = 60;
+        let pp = self.player.pos;
+        self.mob_spawn_t -= dt;
+        let mut rng = self.rng;
+        let mut tries = 0;
+        while self.mobs.len() < MAX_MOBS && self.mob_spawn_t <= 0.0 && tries < 3 {
+            tries += 1;
+            let a = rng.f() * std::f32::consts::TAU;
+            let d = 35.0 + rng.f() * 95.0;
+            let x = pp.x + a.cos() * d;
+            let z = pp.z + a.sin() * d;
+            let h = world::height_at(x, z);
+            // Most spawns near a settlement are skipped.
+            if world::site_clear_at(x, z, 2.0) && rng.f() < 0.8 {
+                continue;
+            }
+            let bi = world::biome_at(x, z, h, 0.0);
+            let Some(si) = mobs::pick_species(x, z, h, bi, rng.f()) else { continue };
+            let sp = &mobs::SPECIES[si];
+            if sp.dom == mobs::LAND && h < 0.6 {
+                continue;
+            }
+            let y = if sp.dom == mobs::WATER {
+                (h + 0.8 + rng.f() * 1.5).min(-0.8)
+            } else if sp.dom == mobs::AIR {
+                h.max(0.0) + if sp.size > 3.0 { 35.0 + rng.f() * 70.0 } else { 6.0 + rng.f() * 45.0 }
+            } else {
+                h
+            };
+            let m = mobs::spawn(si, x, z, y, &mut || rng.f());
+            let yaw = m.yaw;
+            self.mobs.push(m);
+            if sp.school {
+                for _ in 0..4 {
+                    let mut mm = mobs::spawn(si, x + (rng.f() - 0.5) * 4.0, z + (rng.f() - 0.5) * 4.0, y, &mut || rng.f());
+                    mm.yaw = yaw;
+                    self.mobs.push(mm);
+                }
+            }
+        }
+        if self.mob_spawn_t <= 0.0 {
+            self.mob_spawn_t = 0.15;
+        }
+        self.rng = rng;
+        let len = self.mobs.len();
+        self.mobs.retain(|m| {
+            let d = (m.pos.x - pp.x).hypot(m.pos.z - pp.z);
+            let big = m.sp().size > 3.0;
+            let far = d > 170.0 + if big { 100.0 } else { 0.0 };
+            let gone = !m.alive && m.death_t > 1.2;
+            let crowded = len > MAX_MOBS + 6 && d > 110.0;
+            !(far || gone || crowded)
+        });
     }
 
     fn update_projectiles(&mut self, dt: f32) {
