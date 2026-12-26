@@ -609,7 +609,7 @@ fn add_ground_ring(out: &mut Vec<WorldVertex>, c: V3, radius: f32, thick: f32, c
     }
 }
 
-fn add_water(out: &mut Vec<WorldVertex>, center: V3, time: f32) {
+fn add_water(out: &mut Vec<WorldVertex>, center: V3, time: f32, sun_dir: V3) {
     let n = 8;
     let size = 1800.0;
     let cell = size / n as f32;
@@ -621,10 +621,17 @@ fn add_water(out: &mut Vec<WorldVertex>, center: V3, time: f32) {
             let wz = z0 + j as f32 * cell;
             let phase = time * 1.6 + wx * 0.07 + wz * 0.09;
             let y = (phase.sin() * 0.18 + (wx * 0.03 + wz * 0.05 + time * 0.9).sin() * 0.12).max(-0.4);
+            // approximate normal from wave height gradient for a specular highlight
+            let hy_px = (time * 1.6 + (wx + cell) * 0.07 + wz * 0.09).sin() * 0.18
+                + ((wx + cell) * 0.03 + wz * 0.05 + time * 0.9).sin() * 0.12;
+            let hy_pz = (time * 1.6 + wx * 0.07 + (wz + cell) * 0.09).sin() * 0.18
+                + (wx * 0.03 + (wz + cell) * 0.05 + time * 0.9).sin() * 0.12;
+            let n = V3::new(-(hy_px - y) / cell, 1.0, -(hy_pz - y) / cell).norm();
+            let spec = (n.dot(sun_dir)).max(0.0).powf(40.0) * 0.6;
             let c = if (i + j) % 2 == 0 {
-                [0.06, 0.28, 0.52, 0.84]
+                [0.06 + spec, 0.28 + spec, 0.52 + spec, 0.84]
             } else {
-                [0.07, 0.31, 0.56, 0.84]
+                [0.07 + spec, 0.31 + spec, 0.56 + spec, 0.84]
             };
             let a = V3::new(wx, y, wz);
             let b = V3::new(wx + cell, y, wz);
@@ -1573,7 +1580,7 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
     world::add_sky_isles(opaque, focus.x, focus.z, 2);
 
     // Water surface first in the transparent list.
-    add_water(alpha, focus, g.time);
+    add_water(alpha, focus, g.time, g.sky.sun_dir);
 
     let p = &g.player;
     let show_player = g.screen != Screen::Title && p.pos.y.is_finite();
