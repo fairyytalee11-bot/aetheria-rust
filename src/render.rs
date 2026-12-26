@@ -548,17 +548,22 @@ fn add_billboard(out: &mut Vec<WorldVertex>, c: V3, right: V3, up: V3, size: f32
 }
 
 fn add_shadow(out: &mut Vec<WorldVertex>, x: f32, z: f32, y: f32, rx: f32, rz: f32, alpha: f32) {
-    let c = V3::new(x, y, z);
-    let segs = 12;
-    let col = [0.0, 0.0, 0.02, alpha];
-    for i in 0..segs {
-        let a0 = i as f32 / segs as f32 * std::f32::consts::TAU;
-        let a1 = (i + 1) as f32 / segs as f32 * std::f32::consts::TAU;
-        let p0 = V3::new(x + a0.cos() * rx, y, z + a0.sin() * rz);
-        let p1 = V3::new(x + a1.cos() * rx, y, z + a1.sin() * rz);
-        out.push(WorldVertex::new(c, V3::ZERO, col));
-        out.push(WorldVertex::new(p0, V3::ZERO, col));
-        out.push(WorldVertex::new(p1, V3::ZERO, col));
+    // Soft two-ring drop shadow (inner dark, outer faint) for a smoother look.
+    for (rad_mul, a_mul) in [(1.0, 1.0), (1.35, 0.35)] {
+        let c = V3::new(x, y, z);
+        let segs = 16;
+        let col = [0.0, 0.0, 0.02, alpha * a_mul];
+        let rrx = rx * rad_mul;
+        let rrz = rz * rad_mul;
+        for i in 0..segs {
+            let a0 = i as f32 / segs as f32 * std::f32::consts::TAU;
+            let a1 = (i + 1) as f32 / segs as f32 * std::f32::consts::TAU;
+            let p0 = V3::new(x + a0.cos() * rrx, y, z + a0.sin() * rrz);
+            let p1 = V3::new(x + a1.cos() * rrx, y, z + a1.sin() * rrz);
+            out.push(WorldVertex::new(c, V3::ZERO, col));
+            out.push(WorldVertex::new(p0, V3::ZERO, col));
+            out.push(WorldVertex::new(p1, V3::ZERO, col));
+        }
     }
 }
 
