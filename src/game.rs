@@ -2484,7 +2484,28 @@ impl Game {
             np.z = self.spawn.z;
             np.y = self.spawn.y;
         }
-        let floor = world::floor_at(np.x, np.z);
+        let floor_terrain = world::floor_at(np.x, np.z);
+        let floor = if p.fly {
+            // Allow landing on sky islands when descending into them.
+            let hint = np.y.max(floor_terrain + 1.0);
+            match world::sky_isle_ground(np.x, np.z, hint) {
+                Some(t) if t > floor_terrain => t,
+                _ => floor_terrain,
+            }
+        } else {
+            floor_terrain
+        };
+        // Push out of sky-island interiors while flying (avoid getting stuck).
+        if p.fly {
+            if let Some((under, top)) = world::sky_isle_span(np.x, np.z, np.y) {
+                if np.y > under + 0.2 && np.y < top - 0.2 {
+                    np.y = top + 0.5;
+                    if p.vel.y < 0.0 {
+                        p.vel.y = 0.0;
+                    }
+                }
+            }
+        }
         if p.fly {
             if np.y <= floor {
                 np.y = floor;
@@ -3264,7 +3285,12 @@ impl Game {
         let cy = self.cam_yaw;
         let dir = V3::new(cy.sin() * cp.cos(), -cp.sin(), cy.cos() * cp.cos());
         let mut eye = target - dir * dist;
-        let min_y = world::height_at(eye.x, eye.z).max(0.35) + 0.85;
+        let mut min_y = world::height_at(eye.x, eye.z).max(0.35) + 0.85;
+        if let Some(t) = world::sky_isle_ground(eye.x, eye.z, eye.y.max(min_y)) {
+            if t + 0.85 > min_y {
+                min_y = t + 0.85;
+            }
+        }
         if eye.y < min_y {
             eye.y = min_y;
         }

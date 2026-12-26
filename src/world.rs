@@ -1135,6 +1135,83 @@ pub fn add_sky_isles(out: &mut Vec<crate::mesh::WorldVertex>, x: f32, z: f32, ra
     mb.finish().append_to(out);
 }
 
+/// Ground height on a nearby sky island, if the (x,z) footprint contains one and
+/// `y_hint` is within landing range. Mirrors the HTML `islandGround`.
+pub fn sky_isle_ground(x: f32, z: f32, y_hint: f32) -> Option<f32> {
+    if y_hint < 50.0 {
+        return None;
+    }
+    const CELL: f32 = 384.0;
+    let scx = (x / CELL).floor() as i32;
+    let scz = (z / CELL).floor() as i32;
+    let mut best: Option<f32> = None;
+    for a in (scx - 1)..=(scx + 1) {
+        for b in (scz - 1)..=(scz + 1) {
+            let h = hash2(a, b, 9001);
+            if h > isles_density() {
+                continue;
+            }
+            let ix = (a as f32 + 0.2 + hash2(a, b, 9002) * 0.6) * CELL;
+            let iz = (b as f32 + 0.2 + hash2(a, b, 9003) * 0.6) * CELL;
+            let iy = 150.0 + hash2(a, b, 9004) * 120.0;
+            let r = 26.0 + hash2(a, b, 9005) * 30.0;
+            let dx = x - ix;
+            let dz = z - iz;
+            if dx.abs() > r * 1.3 || dz.abs() > r * 1.3 {
+                continue;
+            }
+            let rr = (dx * dx + dz * dz).sqrt();
+            if rr > r * 0.9 {
+                continue;
+            }
+            let top = iy + r * 0.38;
+            if y_hint >= top - 2.2 && y_hint <= top + 60.0 {
+                best = Some(top);
+                break;
+            }
+        }
+        if best.is_some() {
+            break;
+        }
+    }
+    best
+}
+
+/// Underside/top span of a sky island at (x,z), if inside its footprint.
+/// Returns (under, top) or None. Mirrors the HTML `islandSpan`.
+pub fn sky_isle_span(x: f32, z: f32, y: f32) -> Option<(f32, f32)> {
+    if y < 50.0 {
+        return None;
+    }
+    const CELL: f32 = 384.0;
+    let scx = (x / CELL).floor() as i32;
+    let scz = (z / CELL).floor() as i32;
+    for a in (scx - 1)..=(scx + 1) {
+        for b in (scz - 1)..=(scz + 1) {
+            let h = hash2(a, b, 9001);
+            if h > isles_density() {
+                continue;
+            }
+            let ix = (a as f32 + 0.2 + hash2(a, b, 9002) * 0.6) * CELL;
+            let iz = (b as f32 + 0.2 + hash2(a, b, 9003) * 0.6) * CELL;
+            let iy = 150.0 + hash2(a, b, 9004) * 120.0;
+            let r = 26.0 + hash2(a, b, 9005) * 30.0;
+            let dx = x - ix;
+            let dz = z - iz;
+            let rr = (dx * dx + dz * dz).sqrt();
+            if rr > r * 0.9 {
+                continue;
+            }
+            let top = iy + r * 0.38;
+            let under = iy - r * 0.42;
+            if y < top + 0.5 && y > under - 3.0 {
+                return Some((under, top));
+            }
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------
 // World-space dressing helpers used by the renderer
 // ---------------------------------------------------------------------------
