@@ -466,7 +466,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         let dist = (dx * dx + dz * dz).sqrt();
         if dist > 90.0 {
             let ang = dx.atan2(dz) - g.cam_yaw;
-            let mx = w * 0.5 + ang.sin() * 58.0 * s;
+            let mx = w * 0.5 - ang.sin() * 58.0 * s;
             let my = 64.0 * s;
             let c = [0.55, 1.0, 0.92, 0.85];
             ui.diamond(mx, my, 5.0 * s, 7.0 * s, c);

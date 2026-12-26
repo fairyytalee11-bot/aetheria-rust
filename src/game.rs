@@ -1048,7 +1048,8 @@ impl Game {
         }
         let (j, cy) = (self.joy, self.cam_yaw);
         let f = V2::new(cy.sin(), cy.cos());
-        let r = V2::new(cy.cos(), -cy.sin());
+        // Screen-right in world space (right-handed, Y up).
+        let r = V2::new(-cy.cos(), cy.sin());
         let mut d = f * j.y + r * j.x;
         let l = (d.x * d.x + d.y * d.y).sqrt();
         if l < 0.2 {
@@ -1099,7 +1100,7 @@ impl Game {
         if best >= 7.0 {
             let (j, cy) = (self.joy, self.cam_yaw);
             let f = V2::new(cy.sin(), cy.cos());
-            let r = V2::new(cy.cos(), -cy.sin());
+            let r = V2::new(-cy.cos(), cy.sin());
             let d = f * j.y + r * j.x;
             if j.x * j.x + j.y * j.y > 0.06 {
                 face = d.x.atan2(d.y);
@@ -1882,7 +1883,8 @@ impl Game {
         let joy = self.joy;
         let cy = self.cam_yaw;
         let f2 = V2::new(cy.sin(), cy.cos());
-        let r2 = V2::new(cy.cos(), -cy.sin());
+        // Screen-right in world space (right-handed, Y up).
+        let r2 = V2::new(-cy.cos(), cy.sin());
         let wish_xz = f2 * joy.y + r2 * joy.x;
         let jump_held = self.role_button(Btn::Jump);
         let mut landed = false;

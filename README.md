@@ -85,9 +85,10 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 
 ## How it was checked
 
-- `cargo test --test gameplay` passes 7 host tests: world mesh validity; title, new world, joystick, jump and
+- `cargo test --test gameplay` passes 8 host tests: world mesh validity; title, new world, joystick, jump and
   flight; dialogue, quest accept, reward, waystone rest, save file round trip, pause and quit; combat, element
-  switch, skill and potion; death returning to the waypoint; charge and super skills; and goblin camp crews.
+  switch, skill and potion; death returning to the waypoint; charge and super skills; goblin camp crews; and
+  joystick left/right matching the screen direction.
 - `./build-android.sh` compiles both ABIs and produces a signed APK. `apksigner verify` reports valid v2 and v3
   signatures. `zipalign -c -P 16` passes. `aapt2 dump badging` shows the expected package, label, icon,
   SDK levels, GLES 2.0 feature and both native ABIs.

@@ -1,7 +1,7 @@
 //! Heads-up gameplay tests that drive Game through the same touch path as Android.
 
 use aetheria::game::{hp_max, mp_max, Game, Interact, Screen, EKind, QUEST_GOAL};
-use aetheria::math::V3;
+use aetheria::math::{V2, V3};
 use aetheria::ui::{self, Btn};
 use aetheria::world;
 
@@ -341,4 +341,26 @@ fn goblin_camps_spawn_scout_brute_and_shaman() {
     assert!((crew.iter().find(|e| e.kind == EKind::Brute).unwrap().max_hp - 150.0).abs() < 0.1);
     assert!((crew.iter().find(|e| e.kind == EKind::Shaman).unwrap().max_hp - 62.0).abs() < 0.1);
     assert!((crew.iter().find(|e| e.kind == EKind::Raider).unwrap().max_hp - 48.0).abs() < 0.1);
+}
+
+#[test]
+fn joystick_right_moves_toward_screen_right() {
+    let mut g = new_world(3);
+    // Use a non-zero camera yaw so the test covers the rotated basis too.
+    g.cam_yaw = 0.7;
+    step(&mut g, 0.05);
+    let p0 = g.player.pos;
+    g.joy = V2::new(1.0, 0.0);
+    step(&mut g, 0.5);
+    let d = g.player.pos - p0;
+    let right = V2::new(-g.cam_yaw.cos(), g.cam_yaw.sin());
+    let dot = d.x * right.x + d.z * right.y;
+    assert!(dot > 0.5, "joystick right moved left: dot={dot}");
+
+    g.joy = V2::new(-1.0, 0.0);
+    let p1 = g.player.pos;
+    step(&mut g, 0.5);
+    let d2 = g.player.pos - p1;
+    let dot2 = d2.x * right.x + d2.z * right.y;
+    assert!(dot2 < -0.5, "joystick left moved right: dot={dot2}");
 }
