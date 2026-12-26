@@ -171,6 +171,7 @@ pub struct Player {
     pub xp: i32,
     pub gold: i32,
     pub pots: i32,
+    pub elixir: i32,
     pub kills: i32,
     pub deaths: i32,
     pub el: usize,
@@ -209,6 +210,7 @@ impl Default for Player {
             xp: 0,
             gold: 0,
             pots: 0,
+            elixir: 0,
             kills: 0,
             deaths: 0,
             el: 0,
@@ -379,6 +381,18 @@ pub struct SaveData {
     pub quality: usize,
     /// Pre-render time in seconds (HTML `world.pre`).
     pub pre_secs: i32,
+    /// HTML `elixir` count (stored for save compatibility).
+    pub elixir: i32,
+    /// HTML `cyc` / `auto`: automatic save toggle (stored for save compatibility).
+    pub auto: bool,
+    /// HTML `view`: camera view mode 0..=3 (stored for save compatibility).
+    pub view: usize,
+    /// HTML `snd`: sound on/off (stored for save compatibility; no audio yet).
+    pub sound_on: bool,
+    /// HTML `safe`: respawn point X (NAN means use the world spawn).
+    pub safe_x: f32,
+    /// HTML `safe`: respawn point Z (NAN means use the world spawn).
+    pub safe_z: f32,
 }
 
 /// Title-screen pre-render wait before the world starts.
@@ -424,6 +438,11 @@ pub struct Game {
     pub quality: usize,
     pub pre_secs: i32,
     pub prerender: Option<Prerender>,
+    pub cam_view: usize,
+    pub auto_save_enabled: bool,
+    pub sound_on: bool,
+    pub safe_x: f32,
+    pub safe_z: f32,
     pub world_generation: u64,
     pub has_save: bool,
     save_path: Option<std::path::PathBuf>,
@@ -500,6 +519,11 @@ impl Game {
             quality: DEFAULT_QUALITY,
             pre_secs: DEFAULT_PRE_SECS,
             prerender: None,
+            cam_view: 0,
+            auto_save_enabled: true,
+            sound_on: true,
+            safe_x: f32::NAN,
+            safe_z: f32::NAN,
             world_generation: 0,
             has_save: false,
             save_path,
@@ -630,6 +654,8 @@ impl Game {
         self.cam_yaw = self.spawn_yaw;
         self.cam_pitch = 0.27;
         self.time_of_day = 0.42;
+        self.safe_x = self.spawn.x;
+        self.safe_z = self.spawn.z;
         self.screen = Screen::Playing;
         self.banner("DAWNREST", "VILLAGE OF THE FIRST WAYPOINT");
         self.toast("FIND ELDER MAREN NEAR THE WAYSTONE");
@@ -644,6 +670,16 @@ impl Game {
         self.quality = s.quality.min(2);
         self.pre_secs = s.pre_secs.clamp(PRE_MIN, PRE_MAX);
         self.prerender = None;
+        self.cam_view = s.view.min(3);
+        self.auto_save_enabled = s.auto;
+        self.sound_on = s.sound_on;
+        if s.safe_x.is_finite() && s.safe_z.is_finite() {
+            self.safe_x = s.safe_x;
+            self.safe_z = s.safe_z;
+        } else {
+            self.safe_x = self.spawn.x;
+            self.safe_z = self.spawn.z;
+        }
         self.install_world(s.seed);
         self.player = Player::default();
         self.player.lvl = s.lvl.clamp(1, MAXLV);
@@ -653,6 +689,7 @@ impl Game {
         self.player.kills = s.kills.max(0);
         self.player.deaths = s.deaths.max(0);
         self.player.el = s.el.min(ELEMENTS.len() - 1);
+        self.player.elixir = s.elixir.max(0);
         let n_sk = ELEMENTS[self.player.el].skills.len();
         self.player.skill = s.skill.min(n_sk.saturating_sub(1));
         self.player.hp = if s.hp.is_finite() { s.hp.clamp(1.0, hp_max(self.player.lvl)) } else { hp_max(self.player.lvl) };
@@ -687,12 +724,20 @@ impl Game {
         let isles = ISLES_KEYS[self.isles.min(2)];
         let gfx = QUALITY_KEYS[self.quality.min(2)];
         let pre = self.pre_secs.clamp(PRE_MIN, PRE_MAX);
+        let safe_json = if self.safe_x.is_finite() && self.safe_z.is_finite() {
+            format!("{{\"x\":{:.2},\"z\":{:.2}}}", self.safe_x, self.safe_z)
+        } else {
+            "null".to_string()
+        };
+        let cyc = if self.auto_save_enabled { "true" } else { "false" };
+        let snd = if self.sound_on { "true" } else { "false" };
+        let auto = if self.auto_save_enabled { "true" } else { "false" };
         format!(
-            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"el\":{},\"skill\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"tod\":{:.4},\"q\":{},\"qkills\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"gfx\":\"{}\",\"t\":{}}}",
-            p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.el, p.skill,
+            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"elixir\":{},\"cyc\":{},\"skx\":{{}},\"skill\":{},\"el\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"view\":{},\"tod\":{:.4},\"auto\":{},\"q\":{},\"qkills\":{},\"snd\":{},\"safe\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"def\":[],\"gfx\":\"{}\",\"t\":{}}}",
+            p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.elixir, cyc, p.skill, p.el,
             p.pos.x, p.pos.y, p.pos.z, if p.fly { "true" } else { "false" },
-            p.yaw, self.cam_yaw, self.cam_pitch, self.time_of_day, self.quest, self.quest_kills,
-            self.seed_input, self.seed_input, size, isles, pre, gfx, t
+            p.yaw, self.cam_yaw, self.cam_pitch, self.cam_view, self.time_of_day, auto, self.quest, self.quest_kills,
+            snd, safe_json, self.seed_input, self.seed_input, size, isles, pre, gfx, t
         )
     }
 
@@ -1471,6 +1516,8 @@ impl Game {
         self.player.hp = hp_max(lvl);
         self.player.mp = mp_max(lvl);
         self.player.attack = None;
+        self.safe_x = self.player.pos.x;
+        self.safe_z = self.player.pos.z;
         self.save_now(false);
         self.burst(self.player.pos + V3::new(0.0, 1.2, 0.0), 26, [0.55, 1.0, 0.9, 0.85], 5.0, 0.9, 0.25, -1.0, 1.5);
         self.ring(self.player.pos, 0.5, 4.0, 0.6, [0.5, 1.0, 0.95, 0.8]);
@@ -2062,7 +2109,7 @@ impl Game {
 
         // Autosave every 12 seconds.
         self.auto_save_t += dt;
-        if self.auto_save_t >= 12.0 {
+        if self.auto_save_enabled && self.auto_save_t >= 12.0 {
             self.auto_save_t = 0.0;
             self.save_now(false);
         }
@@ -2072,7 +2119,12 @@ impl Game {
         let lvl = self.player.lvl;
         self.player.hp = hp_max(lvl);
         self.player.mp = mp_max(lvl);
-        self.player.pos = self.spawn;
+        let (sx, sz) = if self.safe_x.is_finite() && self.safe_z.is_finite() {
+            (self.safe_x, self.safe_z)
+        } else {
+            (self.spawn.x, self.spawn.z)
+        };
+        self.player.pos = V3::new(sx, world::floor_at(sx, sz) + 0.05, sz);
         self.player.vel = V3::ZERO;
         self.player.yaw = self.spawn_yaw;
         self.player.fly = false;
@@ -3040,6 +3092,10 @@ fn parse_save_v1(raw: &str) -> Option<SaveData> {
     s.isles = 1;
     s.quality = DEFAULT_QUALITY;
     s.pre_secs = DEFAULT_PRE_SECS;
+    s.auto = true;
+    s.sound_on = true;
+    s.safe_x = f32::NAN;
+    s.safe_z = f32::NAN;
     let mut version = 0;
     let mut has_lvl = false;
     for line in raw.lines() {
@@ -3116,6 +3172,12 @@ impl JVal {
     fn str(&self) -> Option<&str> {
         match self {
             JVal::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+    fn bool(&self) -> Option<bool> {
+        match self {
+            JVal::Bool(b) => Some(*b),
             _ => None,
         }
     }
@@ -3304,6 +3366,10 @@ fn parse_save_json(raw: &str) -> Option<SaveData> {
     s.isles = 1;
     s.quality = DEFAULT_QUALITY;
     s.pre_secs = DEFAULT_PRE_SECS;
+    s.auto = true;
+    s.sound_on = true;
+    s.safe_x = f32::NAN;
+    s.safe_z = f32::NAN;
     s.lvl = lvl.trunc() as i32;
     if s.lvl < 1 || s.lvl > MAXLV {
         return None;
@@ -3326,6 +3392,16 @@ fn parse_save_json(raw: &str) -> Option<SaveData> {
     s.tod = n("tod").unwrap_or(0.42) as f32;
     s.quest = n("q").unwrap_or(0.0).clamp(0.0, 255.0) as u8;
     s.qkills = n("qkills").unwrap_or(0.0).max(0.0) as u32;
+    s.elixir = n("elixir").unwrap_or(0.0).max(0.0) as i32;
+    s.auto = v.get("cyc").and_then(JVal::bool).or_else(|| v.get("auto").and_then(JVal::bool)).unwrap_or(true);
+    s.view = n("view").unwrap_or(0.0).clamp(0.0, 3.0) as usize;
+    s.sound_on = v.get("snd").and_then(JVal::bool).unwrap_or(true);
+    if let Some(safe) = v.get("safe") {
+        if let (Some(x), Some(z)) = (safe.get("x").and_then(JVal::num), safe.get("z").and_then(JVal::num)) {
+            s.safe_x = x as f32;
+            s.safe_z = z as f32;
+        }
+    }
     if let Some(q) = v.get("gfx") {
         s.quality = match q.str() {
             Some("low") => 0,
