@@ -364,3 +364,30 @@ fn joystick_right_moves_toward_screen_right() {
     let dot2 = d2.x * right.x + d2.z * right.y;
     assert!(dot2 < -0.5, "joystick left moved right: dot={dot2}");
 }
+
+#[test]
+fn title_world_size_and_isles_cycle_and_save() {
+    let mut g = game();
+    assert_eq!(g.world_size, 3, "default world is infinite");
+    assert_eq!(g.isles, 1, "default isles are medium");
+    tap(&mut g, Btn::WorldSize);
+    assert_eq!(g.world_size, 0, "size did not cycle to small");
+    assert!((world::world_r() - 1400.0).abs() < 0.5, "small world radius not set");
+    tap(&mut g, Btn::Isles);
+    assert_eq!(g.isles, 2, "isles did not cycle to high");
+    assert!((world::isles_density() - 0.86).abs() < 0.01, "high isle density not set");
+    g.start_new_world();
+    let raw = g.save_string();
+    let d = aetheria::game::parse_save(&raw).expect("new save should parse");
+    assert_eq!(d.world_size, 0);
+    assert_eq!(d.isles, 2);
+    // Old saves have no world options and must load as infinite / medium.
+    let old: String = raw
+        .lines()
+        .filter(|l| !l.starts_with("size=") && !l.starts_with("isles="))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let od = aetheria::game::parse_save(&old).expect("old save should parse");
+    assert_eq!(od.world_size, 3);
+    assert_eq!(od.isles, 1);
+}

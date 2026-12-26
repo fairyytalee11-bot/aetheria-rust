@@ -5,6 +5,11 @@ use crate::ui::{self, Btn, UiBatch};
 use crate::world::{self, BoxCollider, Site, SkyPalette};
 
 pub const MAXLV: i32 = 40;
+/// HTML world setup: world radius and flying-island density.
+pub const WORLD_SIZES: [f32; 4] = [1400.0, 2800.0, 5600.0, f32::INFINITY];
+pub const WORLD_SIZE_NAMES: [&str; 4] = ["SMALL", "MEDIUM", "BIG", "INFINITE"];
+pub const ISLES_NAMES: [&str; 3] = ["LOW", "MEDIUM", "HIGH"];
+pub const ISLES_DENSITY: [f32; 3] = [0.42, 0.62, 0.86];
 pub const RANKS: [&str; 6] = ["E", "D", "C", "B", "A", "S"];
 pub const QUEST_GOAL: u32 = 5;
 
@@ -329,6 +334,8 @@ struct Touch {
 #[derive(Clone, Debug, Default)]
 pub struct SaveData {
     pub seed: u32,
+    pub world_size: usize,
+    pub isles: usize,
     pub lvl: i32,
     pub xp: i32,
     pub gold: i32,
@@ -378,6 +385,8 @@ pub struct Game {
     pub time: f32,
     pub title_angle: f32,
     pub seed_input: u32,
+    pub world_size: usize,
+    pub isles: usize,
     pub world_generation: u64,
     pub has_save: bool,
     save_path: Option<std::path::PathBuf>,
@@ -446,6 +455,8 @@ impl Game {
             time: 0.0,
             title_angle: 0.6,
             seed_input: 0,
+            world_size: 3,
+            isles: 1,
             world_generation: 0,
             has_save: false,
             save_path,
@@ -516,7 +527,8 @@ impl Game {
     /// Set the active world from a UI seed (0 = classic) and refresh Dawnrest.
     fn install_world(&mut self, seed_input: u32) {
         self.seed_input = seed_input;
-        world::set_world(world::seed_number(seed_input), f32::INFINITY);
+        world::set_isles(ISLES_DENSITY[self.isles.min(2)]);
+        world::set_world(world::seed_number(seed_input), WORLD_SIZES[self.world_size.min(3)]);
         self.world_generation = self.world_generation.wrapping_add(1);
         let site = world::site_by_name("Dawnrest").unwrap_or_else(|| self.dawn_site.clone());
         let (ex, ez) = world::rot_local(&site, 6.0, 2.5);
@@ -578,6 +590,8 @@ impl Game {
 
     pub fn continue_game(&mut self) {
         let Some(s) = self.pending_save.clone() else { return };
+        self.world_size = s.world_size.min(3);
+        self.isles = s.isles.min(2);
         self.install_world(s.seed);
         self.player = Player::default();
         self.player.lvl = s.lvl.clamp(1, MAXLV);
@@ -612,8 +626,8 @@ impl Game {
     pub fn save_string(&self) -> String {
         let p = &self.player;
         format!(
-            "v=1\nseed={}\nlvl={}\nxp={}\ngold={}\npots={}\nkills={}\ndeaths={}\nhp={:.2}\nmp={:.2}\nel={}\nskill={}\nx={:.2}\nz={:.2}\nyaw={:.3}\ncam_yaw={:.3}\ncam_pitch={:.3}\ntod={:.4}\nquest={}\nqkills={}\n",
-            self.seed_input, p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.el, p.skill,
+            "v=1\nseed={}\nsize={}\nisles={}\nlvl={}\nxp={}\ngold={}\npots={}\nkills={}\ndeaths={}\nhp={:.2}\nmp={:.2}\nel={}\nskill={}\nx={:.2}\nz={:.2}\nyaw={:.3}\ncam_yaw={:.3}\ncam_pitch={:.3}\ntod={:.4}\nquest={}\nqkills={}\n",
+            self.seed_input, self.world_size, self.isles, p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.el, p.skill,
             p.pos.x, p.pos.z, p.yaw, self.cam_yaw, self.cam_pitch, self.time_of_day, self.quest, self.quest_kills
         )
     }
@@ -994,6 +1008,18 @@ impl Game {
                     n = 1 + n % 9;
                 }
                 self.set_title_seed(n);
+            }
+            Btn::WorldSize => {
+                self.world_size = (self.world_size + 1) % WORLD_SIZES.len();
+                let seed = self.seed_input;
+                self.install_world(seed);
+                self.player = Player::default();
+            }
+            Btn::Isles => {
+                self.isles = (self.isles + 1) % ISLES_NAMES.len();
+                let seed = self.seed_input;
+                self.install_world(seed);
+                self.player = Player::default();
             }
             Btn::Create => self.start_new_world(),
             _ => {}
@@ -2638,6 +2664,9 @@ pub fn time_label(tod: f32) -> &'static str {
 /// Parse the line-based save format. Returns None for invalid or partial data.
 pub fn parse_save(raw: &str) -> Option<SaveData> {
     let mut s = SaveData::default();
+    // Saves before 1.0.4 had no world options: use infinite world and medium isles.
+    s.world_size = 3;
+    s.isles = 1;
     let mut version = 0;
     let mut has_lvl = false;
     for line in raw.lines() {
@@ -2646,6 +2675,8 @@ pub fn parse_save(raw: &str) -> Option<SaveData> {
         match k.trim() {
             "v" => version = v.parse().ok()?,
             "seed" => s.seed = v.parse().unwrap_or(0),
+            "size" => s.world_size = v.parse().unwrap_or(3).min(3),
+            "isles" => s.isles = v.parse().unwrap_or(1).min(2),
             "lvl" => {
                 s.lvl = v.parse().unwrap_or(1);
                 has_lvl = true;

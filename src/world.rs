@@ -15,6 +15,16 @@ const CELLS: usize = 8;
 
 static SEED: AtomicI32 = AtomicI32::new(0);
 static WORLD_R_BITS: AtomicU32 = AtomicU32::new(0x7f800000); // +infinity
+static ISLES_BITS: AtomicU32 = AtomicU32::new(0x3f1eb852); // 0.62, medium density
+
+/// HTML flying-island density: low, medium or high spawn chance.
+pub fn set_isles(threshold: f32) {
+    ISLES_BITS.store(threshold.to_bits(), Ordering::Relaxed);
+}
+
+pub fn isles_density() -> f32 {
+    f32::from_bits(ISLES_BITS.load(Ordering::Relaxed))
+}
 
 pub fn set_world(seed: i32, world_r: f32) {
     SEED.store(seed, Ordering::Relaxed);
@@ -1057,7 +1067,7 @@ pub fn add_sky_isles(out: &mut Vec<crate::mesh::WorldVertex>, x: f32, z: f32, ra
     for a in (scx - radius_cells)..=(scx + radius_cells) {
         for b in (scz - radius_cells)..=(scz + radius_cells) {
             let h = hash2(a, b, 9001);
-            if h > 0.62 {
+            if h > isles_density() {
                 continue;
             }
             let ix = (a as f32 + 0.2 + hash2(a, b, 9002) * 0.6) * CELL;

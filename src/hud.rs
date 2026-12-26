@@ -119,7 +119,7 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
         maxy = maxy.max(hit.y + hit.h);
     }
     let _ = first;
-    ui.panel(minx - 14.0 * s, miny - 16.0 * s, maxx - minx + 28.0 * s, maxy - miny + 42.0 * s, 16.0 * s);
+    ui.panel(minx - 14.0 * s, miny - 16.0 * s, maxx - minx + 28.0 * s, maxy - miny + 34.0 * s, 16.0 * s);
 
     for hit in &hits {
         let r = 11.0 * s;
@@ -139,6 +139,16 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
             Btn::SeedRandom => {
                 ui.glass_button(hit, r, false);
                 ui.text_centered(hit.cx(), hit.cy() - 5.0 * s, 9.0 * s, TX, "RANDOM");
+            }
+            Btn::WorldSize => {
+                ui.glass_button(hit, r, false);
+                let label = format!("SIZE: {}", game::WORLD_SIZE_NAMES[g.world_size.min(3)]);
+                ui.text_centered(hit.cx(), hit.cy() - 4.6 * s, 8.6 * s, TX, &label);
+            }
+            Btn::Isles => {
+                ui.glass_button(hit, r, false);
+                let label = format!("ISLES: {}", game::ISLES_NAMES[g.isles.min(2)]);
+                ui.text_centered(hit.cx(), hit.cy() - 4.6 * s, 8.6 * s, GOLD, &label);
             }
             Btn::Create => {
                 ui.gold_button(hit, r);

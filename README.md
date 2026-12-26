@@ -47,6 +47,8 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 - Third-person movement, camera drag, sprint, jump, dodge, melee combo, flight and magic.
 - Five elements with the HTML skill registry: 16 skills, per-skill cooldowns, hold-to-charge basic skills and
   level-8 super skills at 70 MP. Tap NEXT SKILL to cycle the skills of the current element.
+- Title world setup: world size SMALL (radius 1400), MEDIUM (2800), BIG (5600) or INFINITE, and flying-island
+  density LOW, MEDIUM or HIGH. Both options are stored in the save file.
 - HTML goblin camps: 4 to 6 goblins per camp (Goblin Scout 48 HP, Goblin Brute 150 HP, Goblin Shaman 62 HP
   with ranged bolts), 90 second respawn. Wild scouts, brutes, shamans and gloom wisps also roam the world.
 - Loot, potions, gold, experience, levels 1-40 and ranks E-S.
@@ -78,17 +80,18 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 - **No audio.** The original music and sound effects are not ported.
 - **Not a complete port yet.** `orig.html` is about 660 KB of Three.js code with many bespoke assets and scenes.
   The Rust version now uses the HTML element/skill registry and the HTML goblin camp rules, but the 44 mob species,
-  bosses and colossi, the World Tree and dungeon system, the title-screen world setup options, JSON v2 save files
+  bosses and colossi, the World Tree and dungeon system, the title-screen graphics preset, JSON v2 save files
   and the HTML models, animations and effects are not all ported. The save file is still the Rust text format.
+  The title screen has world size and flying-island density selectors.
 - Only touch is supported. There is no keyboard, gamepad or mouse mapping.
 - The only settings are in the pause menu (save, time of day, quit).
 
 ## How it was checked
 
-- `cargo test --test gameplay` passes 8 host tests: world mesh validity; title, new world, joystick, jump and
+- `cargo test --test gameplay` passes 9 host tests: world mesh validity; title, new world, joystick, jump and
   flight; dialogue, quest accept, reward, waystone rest, save file round trip, pause and quit; combat, element
   switch, skill and potion; death returning to the waypoint; charge and super skills; goblin camp crews; and
-  joystick left/right matching the screen direction.
+  joystick left/right matching the screen direction; and title world size / isles options with save round trip.
 - `./build-android.sh` compiles both ABIs and produces a signed APK. `apksigner verify` reports valid v2 and v3
   signatures. `zipalign -c -P 16` passes. `aapt2 dump badging` shows the expected package, label, icon,
   SDK levels, GLES 2.0 feature and both native ABIs.

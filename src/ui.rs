@@ -18,6 +18,8 @@ pub enum Btn {
     SeedPrev,
     SeedNext,
     SeedRandom,
+    WorldSize,
+    Isles,
     Create,
     Pause,
     Resume,
@@ -138,6 +140,10 @@ pub fn title_buttons(w: f32, h: f32, has_save: bool) -> Vec<Hit> {
     v.push(Hit { btn: Btn::SeedNext, x: px + pw - bw, y, w: bw, h: 42.0 * s });
     v.push(Hit { btn: Btn::SeedRandom, x: px + pw - bw - 8.0 * s - 92.0 * s, y, w: 92.0 * s, h: 42.0 * s });
     y += 52.0 * s;
+    let half = (pw - 8.0 * s) * 0.5;
+    v.push(Hit { btn: Btn::WorldSize, x: px, y, w: half, h: 40.0 * s });
+    v.push(Hit { btn: Btn::Isles, x: px + half + 8.0 * s, y, w: half, h: 40.0 * s });
+    y += 44.0 * s;
     v.push(Hit { btn: Btn::Create, x: px, y, w: pw, h: 50.0 * s });
     v
 }
