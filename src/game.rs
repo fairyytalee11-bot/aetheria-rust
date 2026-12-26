@@ -12,6 +12,10 @@ pub const WORLD_SIZES: [f32; 4] = [1400.0, 2800.0, 5600.0, f32::INFINITY];
 pub const WORLD_SIZE_NAMES: [&str; 4] = ["SMALL", "MEDIUM", "BIG", "INFINITE"];
 pub const ISLES_NAMES: [&str; 3] = ["LOW", "MEDIUM", "HIGH"];
 pub const ISLES_DENSITY: [f32; 3] = [0.42, 0.62, 0.86];
+/// World setup names stored in the save file (same strings as the HTML game).
+pub const WORLD_SIZE_KEYS: [&str; 4] = ["small", "medium", "big", "infinite"];
+pub const ISLES_KEYS: [&str; 3] = ["low", "med", "high"];
+const SAVE_PRE_SECS: i32 = 15;
 pub const RANKS: [&str; 6] = ["E", "D", "C", "B", "A", "S"];
 pub const QUEST_GOAL: u32 = 5;
 
@@ -634,12 +638,22 @@ impl Game {
     // Saving
     // -----------------------------------------------------------------------
 
+    /// Save file in the HTML v2 JSON format. Key names follow the HTML game:
+    /// `cam` is cam_yaw, `q` is the quest stage, `world` holds the title setup.
     pub fn save_string(&self) -> String {
         let p = &self.player;
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let size = WORLD_SIZE_KEYS[self.world_size.min(3)];
+        let isles = ISLES_KEYS[self.isles.min(2)];
         format!(
-            "v=1\nseed={}\nsize={}\nisles={}\nlvl={}\nxp={}\ngold={}\npots={}\nkills={}\ndeaths={}\nhp={:.2}\nmp={:.2}\nel={}\nskill={}\nx={:.2}\nz={:.2}\nyaw={:.3}\ncam_yaw={:.3}\ncam_pitch={:.3}\ntod={:.4}\nquest={}\nqkills={}\n",
-            self.seed_input, self.world_size, self.isles, p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.el, p.skill,
-            p.pos.x, p.pos.z, p.yaw, self.cam_yaw, self.cam_pitch, self.time_of_day, self.quest, self.quest_kills
+            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"el\":{},\"skill\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"tod\":{:.4},\"q\":{},\"qkills\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"t\":{}}}",
+            p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.el, p.skill,
+            p.pos.x, p.pos.y, p.pos.z, if p.fly { "true" } else { "false" },
+            p.yaw, self.cam_yaw, self.cam_pitch, self.time_of_day, self.quest, self.quest_kills,
+            self.seed_input, self.seed_input, size, isles, SAVE_PRE_SECS, t
         )
     }
 
@@ -2910,8 +2924,17 @@ pub fn time_label(tod: f32) -> &'static str {
     }
 }
 
-/// Parse the line-based save format. Returns None for invalid or partial data.
+/// Parse a save file. Accepts the HTML v2 JSON format and the older Rust v1 text format.
+/// Returns None for invalid or partial data.
 pub fn parse_save(raw: &str) -> Option<SaveData> {
+    let t = raw.trim_start();
+    if t.starts_with('{') {
+        return parse_save_json(t);
+    }
+    parse_save_v1(raw)
+}
+
+fn parse_save_v1(raw: &str) -> Option<SaveData> {
     let mut s = SaveData::default();
     // Saves before 1.0.4 had no world options: use infinite world and medium isles.
     s.world_size = 3;
@@ -2960,6 +2983,271 @@ pub fn parse_save(raw: &str) -> Option<SaveData> {
 pub fn load_from_file(path: &std::path::Path) -> Option<SaveData> {
     let raw = std::fs::read_to_string(path).ok()?;
     parse_save(&raw)
+}
+
+// ---------------------------------------------------------------------------
+// Small JSON reader for save files (no external crate)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+enum JVal {
+    Num(f64),
+    Str(String),
+    Bool(bool),
+    Null,
+    Arr(Vec<JVal>),
+    Obj(Vec<(String, JVal)>),
+}
+
+impl JVal {
+    fn get(&self, key: &str) -> Option<&JVal> {
+        match self {
+            JVal::Obj(m) => m.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+    fn num(&self) -> Option<f64> {
+        match self {
+            JVal::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+    fn str(&self) -> Option<&str> {
+        match self {
+            JVal::Str(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+struct JParser<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl<'a> JParser<'a> {
+    fn ws(&mut self) {
+        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
+            self.i += 1;
+        }
+    }
+    fn lit(&mut self, word: &str) -> bool {
+        if self.b[self.i..].starts_with(word.as_bytes()) {
+            self.i += word.len();
+            true
+        } else {
+            false
+        }
+    }
+    fn hex4(&mut self) -> Option<u32> {
+        let mut n = 0u32;
+        for _ in 0..4 {
+            let c = *self.b.get(self.i)?;
+            let d = match c {
+                b'0'..=b'9' => (c - b'0') as u32,
+                b'a'..=b'f' => (c - b'a' + 10) as u32,
+                b'A'..=b'F' => (c - b'A' + 10) as u32,
+                _ => return None,
+            };
+            n = n * 16 + d;
+            self.i += 1;
+        }
+        Some(n)
+    }
+    fn string(&mut self) -> Option<String> {
+        if self.b.get(self.i) != Some(&b'"') {
+            return None;
+        }
+        self.i += 1;
+        let mut out = String::new();
+        let mut raw = Vec::new();
+        loop {
+            let c = *self.b.get(self.i)?;
+            self.i += 1;
+            match c {
+                b'"' => {
+                    if !raw.is_empty() {
+                        out.push_str(std::str::from_utf8(&raw).ok()?);
+                    }
+                    return Some(out);
+                }
+                b'\\' => {
+                    if !raw.is_empty() {
+                        out.push_str(std::str::from_utf8(&raw).ok()?);
+                        raw.clear();
+                    }
+                    let e = *self.b.get(self.i)?;
+                    self.i += 1;
+                    match e {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let mut u = self.hex4()?;
+                            if (0xD800..0xDC00).contains(&u) && self.b.get(self.i..self.i + 2) == Some(b"\\u") {
+                                self.i += 2;
+                                let lo = self.hex4()?;
+                                if (0xDC00..0xE000).contains(&lo) {
+                                    u = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00);
+                                }
+                            }
+                            out.push(char::from_u32(u).unwrap_or('\u{fffd}'));
+                        }
+                        _ => return None,
+                    }
+                }
+                _ => {
+                    if c < 0x20 {
+                        return None;
+                    }
+                    raw.push(c);
+                }
+            }
+        }
+    }
+    fn value(&mut self, depth: u8) -> Option<JVal> {
+        if depth > 8 {
+            return None;
+        }
+        self.ws();
+        let c = *self.b.get(self.i)?;
+        match c {
+            b'{' => {
+                self.i += 1;
+                let mut m = Vec::new();
+                self.ws();
+                if self.b.get(self.i) == Some(&b'}') {
+                    self.i += 1;
+                    return Some(JVal::Obj(m));
+                }
+                loop {
+                    self.ws();
+                    let k = self.string()?;
+                    self.ws();
+                    if self.b.get(self.i) != Some(&b':') {
+                        return None;
+                    }
+                    self.i += 1;
+                    let v = self.value(depth + 1)?;
+                    m.push((k, v));
+                    self.ws();
+                    match self.b.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b'}') => {
+                            self.i += 1;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+                Some(JVal::Obj(m))
+            }
+            b'[' => {
+                self.i += 1;
+                let mut a = Vec::new();
+                self.ws();
+                if self.b.get(self.i) == Some(&b']') {
+                    self.i += 1;
+                    return Some(JVal::Arr(a));
+                }
+                loop {
+                    a.push(self.value(depth + 1)?);
+                    self.ws();
+                    match self.b.get(self.i) {
+                        Some(b',') => self.i += 1,
+                        Some(b']') => {
+                            self.i += 1;
+                            break;
+                        }
+                        _ => return None,
+                    }
+                }
+                Some(JVal::Arr(a))
+            }
+            b'"' => self.string().map(JVal::Str),
+            b't' => self.lit("true").then_some(JVal::Bool(true)),
+            b'f' => self.lit("false").then_some(JVal::Bool(false)),
+            b'n' => self.lit("null").then_some(JVal::Null),
+            b'-' | b'0'..=b'9' => {
+                let st = self.i;
+                while self.i < self.b.len() && matches!(self.b[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                    self.i += 1;
+                }
+                let txt = std::str::from_utf8(&self.b[st..self.i]).ok()?;
+                let n: f64 = txt.parse().ok()?;
+                n.is_finite().then_some(JVal::Num(n))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn parse_save_json(raw: &str) -> Option<SaveData> {
+    let mut jp = JParser { b: raw.as_bytes(), i: 0 };
+    let v = jp.value(0)?;
+    if v.get("v")?.num()? != 2.0 {
+        return None;
+    }
+    let lvl = v.get("lvl")?.num()?;
+    if !lvl.is_finite() {
+        return None;
+    }
+    let mut s = SaveData::default();
+    // Saves with no world setup use infinite world and medium isles.
+    s.world_size = 3;
+    s.isles = 1;
+    s.lvl = lvl.trunc() as i32;
+    if s.lvl < 1 || s.lvl > MAXLV {
+        return None;
+    }
+    let n = |k: &str| v.get(k).and_then(JVal::num);
+    s.xp = n("xp").unwrap_or(0.0) as i32;
+    s.gold = n("gold").unwrap_or(0.0) as i32;
+    s.pots = n("pots").unwrap_or(0.0) as i32;
+    s.kills = n("kills").unwrap_or(0.0) as i32;
+    s.deaths = n("deaths").unwrap_or(0.0) as i32;
+    s.hp = n("hp").unwrap_or(100.0) as f32;
+    s.mp = n("mp").unwrap_or(60.0) as f32;
+    s.el = n("el").unwrap_or(0.0).max(0.0) as usize;
+    s.skill = n("skill").unwrap_or(0.0).max(0.0) as usize;
+    s.x = n("x").map(|x| x as f32).unwrap_or(f32::NAN);
+    s.z = n("z").map(|z| z as f32).unwrap_or(f32::NAN);
+    s.yaw = n("yaw").unwrap_or(0.0) as f32;
+    s.cam_yaw = n("cam").unwrap_or(0.0) as f32;
+    s.cam_pitch = n("pitch").unwrap_or(0.27) as f32;
+    s.tod = n("tod").unwrap_or(0.42) as f32;
+    s.quest = n("q").unwrap_or(0.0).clamp(0.0, 255.0) as u8;
+    s.qkills = n("qkills").unwrap_or(0.0).max(0.0) as u32;
+    if let Some(w) = v.get("world") {
+        if let Some(seed) = w.get("seedNum").and_then(JVal::num) {
+            s.seed = seed.max(0.0) as u32;
+        } else if let Some(seed) = w.get("seed").and_then(JVal::str).and_then(|t| t.trim().parse::<f64>().ok()) {
+            s.seed = seed.max(0.0) as u32;
+        }
+        if let Some(size) = w.get("size") {
+            s.world_size = match size.str() {
+                Some("small") => 0,
+                Some("medium") | Some("med") => 1,
+                Some("big") => 2,
+                Some("infinite") | Some("inf") => 3,
+                _ => size.num().map(|x| x.clamp(0.0, 3.0) as usize).unwrap_or(3),
+            };
+        }
+        if let Some(isles) = w.get("isles") {
+            s.isles = match isles.str() {
+                Some("low") => 0,
+                Some("med") | Some("medium") => 1,
+                Some("high") => 2,
+                _ => isles.num().map(|x| x.clamp(0.0, 2.0) as usize).unwrap_or(1),
+            };
+        }
+    }
+    Some(s)
 }
 
 impl Game {

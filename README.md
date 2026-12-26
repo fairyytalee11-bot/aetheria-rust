@@ -60,6 +60,8 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
   sky, far above the land. They show on the minimap while nearby.
 - Loot, potions, gold, experience, levels 1-40 and ranks E-S.
 - Waystones that heal and save. The game saves when you rest, use Save Game, or leave the app.
+- Saves use the HTML JSON v2 format with the HTML key names (`lvl`, `xp`, `gold`, `cam`, `pitch`, `q`, `world`, `t`
+  and more). The title world setup is stored in `world`. Old Rust v1 text saves still load.
 - Day and night sky, fog, water, animated trees, grass and sky islands.
 - A touch HUD: stats, potions, minimap, quest line, toasts, banners, pause menu, dialogue card and title screen.
 - All text and icons are drawn as geometry with a built-in stroke font. No font or image assets are needed.
@@ -86,10 +88,10 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 
 - **No audio.** The original music and sound effects are not ported.
 - **Not a complete port yet.** `orig.html` is about 660 KB of Three.js code with many bespoke assets and scenes.
-  The Rust version now uses the HTML element/skill registry, the HTML goblin camp rules, the 44 wild species
-  and the roaming colossi, but dungeon bosses, the World Tree and dungeon system, the title-screen graphics
-  preset, JSON v2 save files and the HTML models, animations and effects are not all ported. The save file is
-  still the Rust text format.
+  The Rust version now uses the HTML element/skill registry, the HTML goblin camp rules, the 44 wild species,
+  the roaming colossi and the HTML JSON v2 save format, but dungeon bosses, the World Tree and dungeon system,
+  the title-screen graphics preset and the HTML models, animations and effects are not all ported.
+  Saves made by the HTML game load, but HTML-only fields such as `elixir`, `def` and `snd` are not used yet.
   The title screen has world size and flying-island density selectors.
 - Only touch is supported. There is no keyboard, gamepad or mouse mapping.
 - The only settings are in the pause menu (save, time of day, quit).
@@ -99,8 +101,10 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 - `cargo test --test gameplay` passes 11 host tests: world mesh validity; title, new world, joystick, jump and
   flight; dialogue, quest accept, reward, waystone rest, save file round trip, pause and quit; combat, element
   switch, skill and potion; death returning to the waypoint; charge and super skills; goblin camp crews;
-  joystick left/right matching the screen direction; title world size / isles options with save round trip;
-  the wildlife registry, spawning, combat and aggression; and the colossi definitions, poses and spawning.
+  joystick left/right matching the screen direction; title world size / isles options with JSON v2 save
+  round trip, legacy v1 text save load and HTML save load;
+  the wildlife registry, spawning, combat and aggression; and the colossi definitions, poses and spawning
+  (some checks share one test, so the test count is 11).
 - `./build-android.sh` compiles both ABIs and produces a signed APK. `apksigner verify` reports valid v2 and v3
   signatures. `zipalign -c -P 16` passes. `aapt2 dump badging` shows the expected package, label, icon,
   SDK levels, GLES 2.0 feature and both native ABIs.
@@ -126,7 +130,7 @@ python3 tools/ppm2png.py out.ppm                # make out.png without extra Pyt
 | Path | Purpose |
 | --- | --- |
 | `src/world.rs` | Noise, terrain, biomes, sites, Dawnrest, landmarks, sky palette, chunk meshes, colliders |
-| `src/game.rs` | Game state, physics, combat, AI, quest, loot, skills, wildlife, colossi, input, saving |
+| `src/game.rs` | Game state, physics, combat, AI, quest, loot, skills, wildlife, colossi, input, JSON v2 saving |
 | `src/colossi.rs` | Colossus definitions, orbits and animation state |
 | `src/mobs.rs` | The 44 HTML wild species and their spawn and behavior rules |
 | `src/hud.rs` | Title, HUD, minimap, pause, dialogue, banners and sky drawing |

@@ -205,7 +205,7 @@ fn quest_dialogue_reward_rest_save_load_and_pause() {
     assert_eq!(g2.seed_input, 7);
     assert_eq!(g2.player.gold, expect_gold.max(saved_gold));
     assert_eq!(g2.quest, 3);
-    assert!(g2.save_string().contains("v=1"));
+    assert!(g2.save_string().contains("\"v\":2"), "save is not JSON v2");
 
     // OS backgrounding during play auto-pauses; back from title asks to quit.
     g2.on_os_pause();
@@ -378,11 +378,21 @@ fn title_world_size_and_isles_cycle_and_save() {
     assert!((world::isles_density() - 0.86).abs() < 0.01, "high isle density not set");
     g.start_new_world();
     let raw = g.save_string();
+    assert!(raw.trim_start().starts_with('{'), "save is not JSON");
+    assert!(raw.contains("\"size\":\"small\"") && raw.contains("\"isles\":\"high\""), "world setup missing: {raw}");
     let d = aetheria::game::parse_save(&raw).expect("new save should parse");
     assert_eq!(d.world_size, 0);
     assert_eq!(d.isles, 2);
-    // Old saves have no world options and must load as infinite / medium.
-    let old: String = raw
+    assert_eq!(d.seed, g.seed_input);
+    // Legacy v1 text saves from 1.0.4 to 1.0.6 still load.
+    let v1 = "v=1\nseed=4\nsize=0\nisles=2\nlvl=3\nxp=10\ngold=20\npots=1\nkills=2\ndeaths=0\nhp=120\nmp=70\nel=1\nskill=0\nx=1\nz=2\nyaw=0\ncam_yaw=0\ncam_pitch=0.3\ntod=0.5\nquest=0\nqkills=0\n";
+    let od = aetheria::game::parse_save(v1).expect("legacy v1 save should parse");
+    assert_eq!(od.seed, 4);
+    assert_eq!(od.world_size, 0);
+    assert_eq!(od.isles, 2);
+    assert_eq!(od.lvl, 3);
+    // Old v1 saves with no world options must load as infinite / medium.
+    let old: String = v1
         .lines()
         .filter(|l| !l.starts_with("size=") && !l.starts_with("isles="))
         .collect::<Vec<_>>()
@@ -390,6 +400,21 @@ fn title_world_size_and_isles_cycle_and_save() {
     let od = aetheria::game::parse_save(&old).expect("old save should parse");
     assert_eq!(od.world_size, 3);
     assert_eq!(od.isles, 1);
+    // An HTML v2 save file with extra HTML fields loads.
+    let html = "{\"v\":2,\"lvl\":5,\"xp\":77,\"gold\":9,\"pots\":3,\"kills\":4,\"deaths\":1,\"hp\":130,\"mp\":64,\"elixir\":2,\"cyc\":false,\"skx\":{},\"skill\":1,\"el\":2,\"x\":-12.5,\"y\":9,\"z\":33.25,\"fly\":true,\"yaw\":1.2,\"cam\":0.5,\"pitch\":0.3,\"view\":1,\"tod\":0.25,\"auto\":true,\"q\":1,\"snd\":false,\"safe\":{\"x\":1,\"z\":2},\"world\":{\"seed\":\"7\",\"seedNum\":7,\"size\":\"big\",\"isles\":\"low\",\"pre\":30},\"def\":[],\"t\":123}";
+    let hd = aetheria::game::parse_save(html).expect("HTML v2 save should parse");
+    assert_eq!(hd.seed, 7);
+    assert_eq!(hd.world_size, 2);
+    assert_eq!(hd.isles, 0);
+    assert_eq!(hd.lvl, 5);
+    assert_eq!(hd.el, 2);
+    assert_eq!(hd.skill, 1);
+    assert_eq!(hd.quest, 1);
+    assert!((hd.x + 12.5).abs() < 0.01 && (hd.z - 33.25).abs() < 0.01);
+    // Broken or wrong-version JSON is rejected.
+    assert!(aetheria::game::parse_save("{\"v\":1,\"lvl\":2}").is_none());
+    assert!(aetheria::game::parse_save("{\"v\":2").is_none());
+    assert!(aetheria::game::parse_save("{\"v\":2,\"lvl\":99}").is_none());
 }
 
 #[test]
