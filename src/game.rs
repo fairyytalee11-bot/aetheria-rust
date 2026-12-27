@@ -318,6 +318,34 @@ pub struct RingFx {
 }
 
 #[derive(Clone, Debug)]
+pub struct TrailFx {
+    /// World points, newest first.
+    pub pts: Vec<V3>,
+    pub color: [f32; 4],
+    pub width: f32,
+    pub limit: usize,
+    acc: f32,
+}
+
+impl TrailFx {
+    pub fn new(color: [f32; 4], width: f32, limit: usize) -> Self {
+        TrailFx { pts: Vec::new(), color, width, limit, acc: 0.0 }
+    }
+    pub fn push(&mut self, p: V3) {
+        self.pts.insert(0, p);
+        self.pts.truncate(self.limit);
+        self.acc = 0.0;
+    }
+    fn decay(&mut self, dt: f32) {
+        self.acc += dt;
+        while self.acc > 0.014 && !self.pts.is_empty() {
+            self.acc -= 0.014;
+            self.pts.pop();
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Loot {
     pub pos: V3,
     pub vel: V3,
@@ -466,6 +494,9 @@ pub struct Game {
     pub loot: Vec<Loot>,
     pub particles: Vec<Particle>,
     pub rings: Vec<RingFx>,
+    /// Additive ribbons: sword swing, dodge dash, two fast-flight wing trails.
+    pub trails: Vec<TrailFx>,
+    ambient_fx_t: f32,
     pub floaters: Vec<Floater>,
     touches: Vec<Touch>,
     pub joy: V2,
@@ -558,6 +589,13 @@ impl Game {
             loot: Vec::new(),
             particles: Vec::new(),
             rings: Vec::new(),
+            trails: vec![
+                TrailFx::new([1.0, 0.90, 0.62, 0.90], 0.66, 26),
+                TrailFx::new([0.62, 0.85, 1.0, 0.85], 0.58, 24),
+                TrailFx::new([0.62, 0.85, 1.0, 0.72], 0.55, 26),
+                TrailFx::new([1.0, 0.88, 0.62, 0.72], 0.55, 26),
+            ],
+            ambient_fx_t: 0.0,
             floaters: Vec::new(),
             touches: Vec::new(),
             joy: V2::default(),
@@ -645,6 +683,9 @@ impl Game {
         self.loot.clear();
         self.particles.clear();
         self.rings.clear();
+        for t in self.trails.iter_mut() {
+            t.pts.clear();
+        }
         self.floaters.clear();
         self.touches.clear();
         self.interact = None;
@@ -1041,6 +1082,18 @@ impl Game {
                             Btn::Sprint => {
                                 self.player.sprint = !self.player.sprint;
                                 self.toast(if self.player.sprint { "SPRINT ON" } else { "SPRINT OFF" });
+                                self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
+                            }
+                            Btn::Time => {
+                                let t = self.time_of_day.rem_euclid(1.0);
+                                self.time_of_day = if t < 0.2 { 0.27 } else if t < 0.4 { 0.5 } else if t < 0.62 { 0.72 } else if t < 0.85 { 0.0 } else { 0.27 };
+                                let label = time_label(self.time_of_day);
+                                self.toast(format!("TIME: {label}"));
+                                self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
+                            }
+                            Btn::Sound => {
+                                self.sound_on = !self.sound_on;
+                                self.toast(if self.sound_on { "SOUND ON" } else { "SOUND OFF" });
                                 self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
                             }
                             Btn::Element => {
@@ -3142,6 +3195,69 @@ impl Game {
         }
     }
 
+    /// Ribbon trails and small ambient effects (sprint dust, flight sparkles).
+    fn update_trails(&mut self, dt: f32) {
+        let playing = self.screen == Screen::Playing && self.player.dead_t <= 0.0;
+        let pos = self.player.pos;
+        let yaw = self.player.yaw;
+        let vel = self.player.vel;
+        let on_ground = self.player.on_ground;
+        let fly = self.player.fly;
+        let sprint = self.player.sprint;
+        let dodge = self.player.dodge_t > 0.0;
+        let attack = self.player.attack.as_ref().map(|a| (a.t / a.dur.max(0.01)).clamp(0.0, 1.0));
+        let f = V3::new(yaw.sin(), 0.0, yaw.cos());
+        let r = V3::new(yaw.cos(), 0.0, -yaw.sin());
+        let speed = (vel.x * vel.x + vel.y * vel.y + vel.z * vel.z).sqrt();
+        let mut pushed = [false; 4];
+        if playing {
+            if let Some(at) = attack {
+                let ang = -1.55 + 3.1 * at;
+                let dir = f * ang.cos() + r * ang.sin();
+                let tip = pos + V3::new(0.0, 1.42, 0.0) + dir * 1.35 + f * 0.25;
+                self.trails[0].push(tip);
+                pushed[0] = true;
+            }
+            if dodge {
+                self.trails[1].push(pos + V3::new(0.0, 0.95, 0.0));
+                pushed[1] = true;
+            }
+            if fly && sprint && speed > 18.0 {
+                let base = pos + V3::new(0.0, 1.15, 0.0) - f * 0.2;
+                self.trails[2].push(base - r * 0.55);
+                self.trails[3].push(base + r * 0.55);
+                pushed[2] = true;
+                pushed[3] = true;
+            }
+            self.ambient_fx_t += dt;
+            if self.ambient_fx_t > 0.07 {
+                self.ambient_fx_t = 0.0;
+                if on_ground && !fly && sprint && speed > 5.0 {
+                    let back = V3::new(vel.x, 0.0, vel.z).norm();
+                    let pp = pos - back * 0.35 + r * self.rng.range(-0.25, 0.25) + V3::new(0.0, 0.08, 0.0);
+                    self.burst(pp, 2, [0.72, 0.66, 0.52, 0.5], 1.4, 0.5, 0.26, -1.6, 0.5);
+                } else if fly && self.particles.len() < self.particle_cap() {
+                    let pp = pos + V3::new(self.rng.range(-0.7, 0.7), 1.2 + self.rng.range(-0.3, 0.3), self.rng.range(-0.7, 0.7));
+                    self.particles.push(Particle {
+                        pos: pp,
+                        vel: V3::new(0.0, -0.5, 0.0),
+                        life: 0.9,
+                        max_life: 0.9,
+                        size: 0.15,
+                        color: [0.72, 0.90, 1.0, 0.65],
+                        gravity: 0.0,
+                        drag: 1.0,
+                    });
+                }
+            }
+        }
+        for i in 0..self.trails.len().min(4) {
+            if !pushed[i] {
+                self.trails[i].decay(dt);
+            }
+        }
+    }
+
     fn update_fx(&mut self, dt: f32) {
         for p in self.particles.iter_mut() {
             p.vel.y -= p.gravity * dt;
@@ -3158,6 +3274,7 @@ impl Game {
             r.radius = lerp(r.max_radius * 0.15, r.max_radius, smoothstep(0.0, 1.0, u));
         }
         self.rings.retain(|r| r.life > 0.0);
+        self.update_trails(dt);
         for f in self.floaters.iter_mut() {
             f.pos.y += dt * 1.25;
             f.life -= dt;

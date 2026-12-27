@@ -21,6 +21,7 @@ const GL_BLEND: u32 = 0x0BE2;
 const GL_LEQUAL: u32 = 0x0203;
 const GL_SRC_ALPHA: u32 = 0x0302;
 const GL_ONE_MINUS_SRC_ALPHA: u32 = 0x0303;
+const GL_ONE: u32 = 0x0001;
 const GL_ARRAY_BUFFER: u32 = 0x8892;
 const GL_ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
 const GL_DYNAMIC_DRAW: u32 = 0x88E8;
@@ -230,6 +231,8 @@ pub struct Renderer {
     opaque: Vec<WorldVertex>,
     alpha: Vec<WorldVertex>,
     distant: Vec<WorldVertex>,
+    /// Additive geometry: glows, particles, rings and ribbons (SRC_ALPHA, ONE).
+    glow: Vec<WorldVertex>,
     ui_batch: UiBatch,
 }
 
@@ -271,6 +274,7 @@ impl Renderer {
                 opaque: Vec::with_capacity(18_000),
                 alpha: Vec::with_capacity(8_000),
                 distant: Vec::with_capacity(8_000),
+                glow: Vec::with_capacity(6_000),
                 ui_batch: UiBatch::new(),
             })
         }
@@ -396,10 +400,12 @@ impl Renderer {
             self.opaque.clear();
             self.alpha.clear();
             self.distant.clear();
-            build_dynamic(g, &mut self.opaque, &mut self.alpha, &mut self.distant);
+            self.glow.clear();
+            build_dynamic(g, &mut self.opaque, &mut self.alpha, &mut self.distant, &mut self.glow);
             let opaque_verts = std::mem::take(&mut self.opaque);
             let alpha_verts = std::mem::take(&mut self.alpha);
             let distant_verts = std::mem::take(&mut self.distant);
+            let glow_verts = std::mem::take(&mut self.glow);
             let vt_size = std::mem::size_of::<WorldVertex>() as isize;
 
             // ---- world program + shared uniforms ----
@@ -455,12 +461,27 @@ impl Renderer {
                 glDrawArrays(GL_TRIANGLES, 0, alpha_verts.len() as i32);
                 glDepthMask(1);
             }
+
+            // ---- additive geometry: soft glows, particles, rings and ribbon trails ----
+            if !glow_verts.is_empty() {
+                glEnable(GL_BLEND);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+                glDepthMask(0);
+                glBindBuffer(GL_ARRAY_BUFFER, self.dyn_vbo);
+                glBufferData(GL_ARRAY_BUFFER, glow_verts.len() as isize * vt_size, glow_verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+                self.set_world_attribs();
+                glDrawArrays(GL_TRIANGLES, 0, glow_verts.len() as i32);
+                glDepthMask(1);
+                glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            }
             self.opaque = opaque_verts;
             self.alpha = alpha_verts;
             self.distant = distant_verts;
+            self.glow = glow_verts;
             self.opaque.clear();
             self.alpha.clear();
             self.distant.clear();
+            self.glow.clear();
 
             // ---- HUD / menus (2D over everything; the sky part stays behind the world) ----
             g.build_ui(&mut self.ui_batch);
@@ -553,6 +574,59 @@ fn add_quad_flat(out: &mut Vec<WorldVertex>, a: V3, b: V3, c: V3, d: V3, col: [f
     out.push(WorldVertex::new(d, norm, col));
 }
 
+/// Soft round additive glow: a camera-facing fan with a bright center and zero alpha at the rim.
+/// Gives the same look as the HTML glow sprite without any texture.
+fn add_glow(out: &mut Vec<WorldVertex>, c: V3, right: V3, up: V3, size: f32, col: [f32; 4]) {
+    let rim = [col[0], col[1], col[2], 0.0];
+    let n = V3::ZERO;
+    let segs = 12usize;
+    let center = WorldVertex::new(c, n, col);
+    let mut prev = c + (right * 1.0) * size;
+    for i in 1..=segs {
+        let a = i as f32 / segs as f32 * std::f32::consts::TAU;
+        let next = c + (right * a.cos() + up * a.sin()) * size;
+        out.push(center);
+        out.push(WorldVertex::new(prev, n, rim));
+        out.push(WorldVertex::new(next, n, rim));
+        prev = next;
+    }
+}
+
+/// Additive ribbon between trail points (newest first). Width and alpha taper to the tail.
+fn add_trail(out: &mut Vec<WorldVertex>, pts: &[V3], cam: V3, width: f32, col: [f32; 4]) {
+    let n = pts.len();
+    if n < 2 {
+        return;
+    }
+    let mut prev_l = V3::ZERO;
+    let mut prev_r = V3::ZERO;
+    let mut prev_c = [0.0f32; 4];
+    for i in 0..n {
+        let p = pts[i];
+        let q = if i + 1 < n { pts[i + 1] } else { pts[i - 1] };
+        let dir = (q - p).norm();
+        let to_cam = (cam - p).norm();
+        let side = dir.cross(to_cam).norm() * (width * (1.0 - i as f32 / (n - 1) as f32) * 0.5);
+        let f = (1.0 - i as f32 / (n - 1) as f32).powi(2);
+        let c = [col[0], col[1], col[2], col[3] * f];
+        let l = p + side;
+        let r = p - side;
+        if i > 0 {
+            let nrm = V3::ZERO;
+            out.push(WorldVertex::new(prev_l, nrm, prev_c));
+            out.push(WorldVertex::new(prev_r, nrm, prev_c));
+            out.push(WorldVertex::new(r, nrm, c));
+            out.push(WorldVertex::new(prev_l, nrm, prev_c));
+            out.push(WorldVertex::new(r, nrm, c));
+            out.push(WorldVertex::new(l, nrm, c));
+        }
+        prev_l = l;
+        prev_r = r;
+        prev_c = c;
+    }
+}
+
+#[allow(dead_code)]
 fn add_billboard(out: &mut Vec<WorldVertex>, c: V3, right: V3, up: V3, size: f32, col: [f32; 4]) {
     let r = right * size;
     let u = up * size;
@@ -1521,7 +1595,7 @@ fn build_leviathan(mb: &mut MeshBuilder, c: &colossi::Colossus, time: f32) {
     }
 }
 
-fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldVertex>, distant: &mut Vec<WorldVertex>) {
+fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldVertex>, distant: &mut Vec<WorldVertex>, glow: &mut Vec<WorldVertex>) {
     let focus = g.focus_point();
     let cam_f = (g.cam_target - g.cam_pos).norm();
     let mut cam_r = cam_f.cross(V3::UP).norm();
@@ -1548,8 +1622,8 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
             let pz = focus.z + ang.sin() * rad;
             let py = focus.y + 0.9 + ((fi * 1.7).sin() * 0.5 + 0.5) * 3.2 + (g.time * 0.6 + fi * 0.7).sin() * 0.35;
             let tw = 0.5 + 0.5 * (g.time * 1.3 + fi * 1.7).sin();
-            let col = [warm[0], warm[1], warm[2], 0.14 + 0.26 * tw];
-            add_billboard(alpha, V3::new(px, py, pz), cam_r, cam_u, 0.07 + 0.05 * (i % 3) as f32, col);
+            let col = [warm[0], warm[1], warm[2], (0.30 + 0.5 * tw) * (0.55 + 0.25 * (i % 3) as f32)];
+            add_glow(glow, V3::new(px, py, pz), cam_r, cam_u, 0.16 + 0.09 * (i % 3) as f32, col);
         }
     }
 
@@ -1593,10 +1667,14 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
             _ => (0.46, 0.42),
         };
         add_shadow(alpha, e.pos.x, e.pos.z, fl + 0.07, sx, sz, 0.30);
+        if e.kind == EKind::Wisp {
+            let pulse = 0.5 + 0.5 * (g.time * 3.0 + e.anim).sin();
+            add_glow(glow, e.pos, cam_r, cam_u, 2.6 + 0.4 * pulse, [0.58, 0.34, 1.0, 0.34 + 0.14 * pulse]);
+        }
         if e.windup > 0.0 {
             // warning spark above a foe that is about to strike
-            let c = if e.kind == EKind::Wisp { [0.72, 0.48, 1.0, 0.85] } else { [1.0, 0.40, 0.30, 0.85] };
-            add_billboard(alpha, e.pos + V3::new(0.0, e.height + 0.35, 0.0), cam_r, cam_u, 0.9 + 0.2 * (g.time * 18.0).sin(), c);
+            let c = if e.kind == EKind::Wisp { [0.72, 0.48, 1.0, 0.95] } else { [1.0, 0.40, 0.30, 0.95] };
+            add_glow(glow, e.pos + V3::new(0.0, e.height + 0.35, 0.0), cam_r, cam_u, 0.8 + 0.22 * (g.time * 18.0).sin(), c);
         }
     }
 
@@ -1654,38 +1732,45 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         }
         let bob = (l.t * 3.0 + l.spin).sin() * 0.10;
         let c = l.pos + V3::new(0.0, 0.25 + bob, 0.0);
-        let (col, glow) = match l.kind {
-            0 => ([1.0, 0.80, 0.28, 1.0], [1.0, 0.76, 0.26, 0.36]),
-            1 => ([1.0, 0.34, 0.42, 1.0], [1.0, 0.28, 0.36, 0.34]),
-            _ => ([0.42, 1.0, 0.72, 1.0], [0.36, 1.0, 0.68, 0.30]),
+        let (col, glow_c) = match l.kind {
+            0 => ([1.0, 0.80, 0.28, 1.0], [1.0, 0.76, 0.26, 0.52]),
+            1 => ([1.0, 0.34, 0.42, 1.0], [1.0, 0.28, 0.36, 0.48]),
+            _ => ([0.42, 1.0, 0.72, 1.0], [0.36, 1.0, 0.68, 0.44]),
         };
         // little spinning crystal
         let ry = 0.30 + 0.05 * (l.spin * 2.0).sin();
         add_octahedron(opaque, c, 0.15, ry, 0.15, col);
-        add_billboard(alpha, c, cam_r, cam_u, 0.62, glow);
+        add_glow(glow, c, cam_r, cam_u, 1.05, glow_c);
     }
 
     // Hostile projectiles.
     for pr in &g.projectiles {
         let c = pr.pos;
         add_octahedron(alpha, c, 0.24, 0.24, 0.24, [pr.color[0] * 0.7 + 0.3, pr.color[1] * 0.7 + 0.2, pr.color[2] * 0.7 + 0.2, 0.95]);
-        add_billboard(alpha, c, cam_r, cam_u, 0.75, [pr.color[0], pr.color[1], pr.color[2], 0.45]);
-        add_billboard(alpha, c, cam_r, cam_u, 0.36, [1.0, 0.94, 1.0, 0.55]);
+        add_glow(glow, c, cam_r, cam_u, 1.25, [pr.color[0], pr.color[1], pr.color[2], 0.72]);
+        add_glow(glow, c, cam_r, cam_u, 0.50, [1.0, 0.94, 1.0, 0.85]);
     }
 
-    // Expanding ground rings.
+    // Expanding additive ground rings with an ease-out and squared fade (HTML RingFX).
     for r in &g.rings {
-        let a = clamp(r.life / r.max_life, 0.0, 1.0);
-        let col = [r.color[0], r.color[1], r.color[2], r.color[3] * a];
-        add_ground_ring(alpha, r.pos, r.radius, 0.16 + 0.26 * a, col, 44);
+        let t = 1.0 - (r.life / r.max_life).clamp(0.0, 1.0);
+        let a = (1.0 - t) * (1.0 - t);
+        let col = [r.color[0], r.color[1], r.color[2], r.color[3] * a * 1.4];
+        add_ground_ring(glow, r.pos, r.radius, 0.16 + 0.34 * (1.0 - t), col, 48);
     }
 
-    // Particles (camera-facing quads).
+    // Additive glow particles: shrink to 20 %, fade in fast and out softly (HTML Particles).
     for pt in &g.particles {
-        let a = clamp(pt.life / pt.max_life, 0.0, 1.0);
-        let size = pt.size * (0.55 + 0.65 * a);
-        let col = [pt.color[0], pt.color[1], pt.color[2], pt.color[3] * a];
-        add_billboard(alpha, pt.pos, cam_r, cam_u, size, col);
+        let t = 1.0 - (pt.life / pt.max_life).clamp(0.0, 1.0);
+        let fade = ((1.0 - t) * 2.2).min(1.0) * (t * 12.0 + 0.2).min(1.0);
+        let size = pt.size * (1.0 - 0.8 * t) * 1.35;
+        let col = [pt.color[0], pt.color[1], pt.color[2], pt.color[3] * fade * 1.25];
+        add_glow(glow, pt.pos, cam_r, cam_u, size, col);
+    }
+
+    // Ribbon trails: sword swings, dodge dashes and fast-flight wing trails.
+    for tr in &g.trails {
+        add_trail(glow, &tr.pts, g.cam_pos, tr.width, tr.color);
     }
 
     // Waystone halos make distant landmarks readable at night.
@@ -1698,18 +1783,19 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         let pulse = 0.5 + 0.5 * (g.time * 2.0 + i as f32 * 1.7).sin();
         let top = V3::new(s.pad_x, y + if matches!(s.kind, world::Kind::Tree | world::Kind::Legendary | world::Kind::Capital) { 10.5 } else { 6.4 }, s.pad_z);
         let size = if matches!(s.kind, world::Kind::Tree | world::Kind::Legendary | world::Kind::Capital) { 3.4 } else { 2.1 };
-        add_billboard(alpha, top, cam_r, cam_u, size * (0.9 + 0.15 * pulse), [0.45, 0.92, 1.0, 0.20 + 0.08 * pulse]);
-        add_billboard(alpha, top, cam_r, cam_u, size * 0.34, [0.86, 1.0, 1.0, 0.50 + 0.20 * pulse]);
+        add_glow(glow, top, cam_r, cam_u, size * 1.9 * (0.9 + 0.15 * pulse), [0.45, 0.92, 1.0, 0.30 + 0.12 * pulse]);
+        add_glow(glow, top, cam_r, cam_u, size * 0.8, [0.86, 1.0, 1.0, 0.70 + 0.25 * pulse]);
     }
 }
 
 
 /// Debug helper for the desktop preview tool: all world vertices for the current frame.
-pub fn debug_frame_vertices(g: &Game) -> (Vec<WorldVertex>, Vec<WorldVertex>) {
+pub fn debug_frame_vertices(g: &Game) -> (Vec<WorldVertex>, Vec<WorldVertex>, Vec<WorldVertex>) {
     let mut opaque = Vec::new();
     let mut alpha = Vec::new();
     let mut distant = Vec::new();
-    build_dynamic(g, &mut opaque, &mut alpha, &mut distant);
+    let mut glow = Vec::new();
+    build_dynamic(g, &mut opaque, &mut alpha, &mut distant, &mut glow);
     let focus = g.focus_point();
     let pcx = (focus.x / world::CHUNK).floor() as i32;
     let pcz = (focus.z / world::CHUNK).floor() as i32;
@@ -1724,5 +1810,5 @@ pub fn debug_frame_vertices(g: &Game) -> (Vec<WorldVertex>, Vec<WorldVertex>) {
         }
     }
     opaque.extend(distant);
-    (opaque, alpha)
+    (opaque, alpha, glow)
 }

@@ -23,8 +23,18 @@ impl Canvas {
             d[k] = c[k] * a + d[k] * (1.0 - a);
         }
     }
+    fn blend_add(&mut self, x: usize, y: usize, c: [f32; 4]) {
+        let d = &mut self.px[y * self.w + x];
+        let a = c[3].clamp(0.0, 1.0);
+        for k in 0..3 {
+            d[k] = (c[k] * a + d[k]).min(1.0);
+        }
+    }
     fn fill_tri(&mut self, p: [(f32, f32, f32, [f32; 4]); 3], depth_test: bool) {
-        let depth_write = depth_test;
+        self.fill_tri_mode(p, depth_test, false);
+    }
+    fn fill_tri_mode(&mut self, p: [(f32, f32, f32, [f32; 4]); 3], depth_test: bool, additive: bool) {
+        let depth_write = depth_test && !additive;
         let (x0, y0) = (p[0].0, p[0].1);
         let (x1, y1) = (p[1].0, p[1].1);
         let (x2, y2) = (p[2].0, p[2].1);
@@ -59,7 +69,11 @@ impl Canvas {
                     if depth_write {
                         self.zbuf[idx] = z;
                     }
-                    self.blend(x, y, col);
+                    if additive {
+                        self.blend_add(x, y, col);
+                    } else {
+                        self.blend(x, y, col);
+                    }
                 }
             }
         }
@@ -106,6 +120,14 @@ fn main() {
     g.cam_yaw = yaw;
     g.cam_pitch = pitch;
     g.update(0.016);
+    // Optional "fx" argument: start a sword swing so the trail, burst and ring show in the frame.
+    if args.get(7).map(|s| s.as_str()) == Some("fx") {
+        let hit = ui::game_buttons(g.w, g.h).into_iter().find(|h| h.btn == ui::Btn::Attack).unwrap();
+        g.pointer_down(5, hit.cx(), hit.cy());
+        for _ in 0..7 {
+            g.update(0.016);
+        }
+    }
 
     let mut cv = Canvas::new(w, h);
     // sky
@@ -115,7 +137,7 @@ fn main() {
     let sky_len = sky.v.len();
 
     // world
-    let (opaque, alpha) = aetheria::render::debug_frame_vertices(&g);
+    let (opaque, alpha, glow) = aetheria::render::debug_frame_vertices(&g);
     let pal = g.sky;
     let vp = g.view_proj;
     let cam = g.cam_pos;
@@ -205,8 +227,26 @@ fn main() {
             }
         }
     };
+    // Additive pass: raw colour (no lighting or fog), depth-tested without depth write.
+    let draw_mesh_add = |cv: &mut Canvas, verts: &[aetheria::mesh::WorldVertex]| {
+        for t in verts.chunks_exact(3) {
+            let mut pts = [(0.0f32, 0.0f32, 0.0f32, [0.0f32; 4]); 3];
+            let mut ok = true;
+            for k in 0..3 {
+                let v = t[k];
+                match project(V3::new(v.pos[0], v.pos[1], v.pos[2])) {
+                    Some((x, y, z)) => pts[k] = (x, y, z, v.color),
+                    None => ok = false,
+                }
+            }
+            if ok {
+                cv.fill_tri_mode(pts, true, true);
+            }
+        }
+    };
     draw_mesh(&mut cv, &opaque, true);
     draw_mesh_alpha(&mut cv, &alpha);
+    draw_mesh_add(&mut cv, &glow);
 
     // HUD over the world
     let mut hud = UiBatch::new();
@@ -215,5 +255,5 @@ fn main() {
     let _ = sky_len;
     let _ = alpha.len();
     cv.write_ppm(out);
-    println!("wrote {} ({} opaque, {} alpha verts)", out, opaque.len(), alpha.len());
+    println!("wrote {} ({} opaque, {} alpha, {} glow verts)", out, opaque.len(), alpha.len(), glow.len());
 }

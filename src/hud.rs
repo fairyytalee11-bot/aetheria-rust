@@ -342,63 +342,73 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
     let max_mp = game::mp_max(p.lvl);
     let need = if p.lvl >= game::MAXLV { 1 } else { game::xp_need(p.lvl) };
 
-    // ---- stats panel ----
-    let sx0 = 10.0 * s;
-    let sy0 = 10.0 * s;
-    let spw = 248.0 * s;
-    let sph = 84.0 * s;
-    ui.panel(sx0, sy0, spw, sph, 15.0 * s);
-    let bx = sx0 + 7.0 * s;
-    let by = sy0 + 7.0 * s;
-    let bs = 47.0 * s;
-    ui.rounded_rect(bx, by + 1.5, bs, bs, 12.0 * s, rgba(0x000000, 0.35));
-    ui.rounded_rect(bx, by, bs, bs, 12.0 * s, rgba(0xFFE9A8, 1.0));
-    ui.rounded_rect(bx + 1.5, by + 1.5, bs - 3.0, bs * 0.45, 10.0 * s, rgba(0xFFFAD9, 0.55));
-    ui.rounded_rect(bx + 1.5, by + bs * 0.52, bs - 3.0, bs * 0.48 - 1.5, 10.0 * s, rgba(0xB57B2A, 0.55));
+    // ---- stats panel (HTML #stats): rank tile, level + XP row, XP / HP / MP bars, gold / potion / kills ----
+    let (sx0, sy0, spw, sph) = ui::stats_rect(w, h);
+    ui.panel(sx0, sy0, spw, sph, 16.0 * s);
+    let bx = sx0 + 8.0 * s;
+    let by = sy0 + 8.0 * s;
+    let bs = 46.0 * s;
+    // rank tile: gold gradient with a soft glow
+    ui.rounded_rect(bx - 3.0 * s, by - 3.0 * s, bs + 6.0 * s, bs + 6.0 * s, 16.0 * s, rgba(0xFFC85A, 0.16));
+    ui.rounded_rect(bx, by + 1.5 * s, bs, bs, 14.0 * s, rgba(0x000000, 0.35));
+    ui.rounded_rect(bx, by, bs, bs, 14.0 * s, rgba(0xE8A93C, 1.0));
+    ui.rounded_rect(bx + 1.2 * s, by + 1.2 * s, bs - 2.4 * s, bs * 0.52, 12.0 * s, rgba(0xFFF0B8, 0.95));
     let rank = game::RANKS[game::rank_idx(p.lvl)];
-    let rsize = 25.0 * s;
-    ui.text_centered_shadow(bx + bs * 0.5, by + bs * 0.5 - rsize * 0.55, rsize, DARK, rank, true);
+    let rsize = 24.0 * s;
+    ui.text_centered_shadow(bx + bs * 0.5, by + bs * 0.5 - rsize * 0.52, rsize, DARK, rank, true);
 
-    let tx0 = bx + bs + 7.0 * s;
-    let barw = spw - (tx0 - sx0) - 10.0 * s;
-    ui.text(tx0, sy0 + 6.0 * s, 11.0 * s, GOLD, &format!("LV {}", p.lvl));
+    let tx0 = bx + bs + 10.0 * s;
+    let barw = sx0 + spw - 12.0 * s - tx0;
+    ui.text_bold(tx0, sy0 + 7.0 * s, 11.0 * s, TX, &format!("LV {}", p.lvl));
     let xp_txt = if p.lvl >= game::MAXLV { "MAX".to_string() } else { format!("XP {}/{}", p.xp, need) };
     let xw = ui::text_width_ui(&xp_txt, 8.6 * s);
-    ui.text(tx0 + barw - xw, sy0 + 8.0 * s, 8.6 * s, MUTED, &xp_txt);
-    ui.bar(tx0, sy0 + 20.0 * s, barw, 5.0 * s, if p.lvl >= game::MAXLV { 1.0 } else { p.xp as f32 / need as f32 }, rgba(0xFFCF6A, 1.0), rgba(0xFFF1B0, 1.0));
-    ui.bar(tx0, sy0 + 28.0 * s, barw, 13.0 * s, p.hp / max_hp, rgba(0xFF4F6A, 1.0), rgba(0xFF9AA8, 1.0));
+    ui.text(tx0 + barw - xw, sy0 + 9.0 * s, 8.6 * s, MUTED, &xp_txt);
+    ui.bar(tx0, sy0 + 24.0 * s, barw, 7.0 * s, if p.lvl >= game::MAXLV { 1.0 } else { p.xp as f32 / need as f32 }, rgba(0xFFCF6A, 1.0), rgba(0xFFF1B0, 1.0));
+    ui.bar(tx0, sy0 + 35.0 * s, barw, 15.0 * s, p.hp / max_hp, rgba(0xFF4F6A, 1.0), rgba(0xFF9AA8, 1.0));
     let hpt = format!("HP {:.0}/{:.0}", p.hp.ceil(), max_hp);
-    ui.text_centered(tx0 + barw * 0.5, sy0 + 29.5 * s, 8.4 * s, [1.0, 1.0, 1.0, 0.95], &hpt);
-    ui.bar(tx0, sy0 + 44.0 * s, barw, 13.0 * s, p.mp / max_mp, rgba(0x8A63FF, 1.0), rgba(0xD3B6FF, 1.0));
+    ui.text_centered(tx0 + barw * 0.5, sy0 + 37.7 * s, 8.2 * s, [1.0, 1.0, 1.0, 0.96], &hpt);
+    ui.bar(tx0, sy0 + 55.0 * s, barw, 15.0 * s, p.mp / max_mp, rgba(0x8A63FF, 1.0), rgba(0xD3B6FF, 1.0));
     let mpt = format!("MP {:.0}/{:.0}", p.mp.floor(), max_mp);
-    ui.text_centered(tx0 + barw * 0.5, sy0 + 45.5 * s, 8.4 * s, [1.0, 1.0, 1.0, 0.95], &mpt);
+    ui.text_centered(tx0 + barw * 0.5, sy0 + 57.7 * s, 8.2 * s, [1.0, 1.0, 1.0, 0.96], &mpt);
 
     // bottom row: gold, potion chip, kills
-    let row_y = sy0 + 62.0 * s;
-    ui.diamond(tx0 + 4.5 * s, row_y + 4.6 * s, 4.0 * s, 4.0 * s, GOLD);
-    ui.text(tx0 + 12.0 * s, row_y, 9.6 * s, GOLD, &format!("{}", p.gold));
+    let row_y = sy0 + 76.0 * s;
+    ui.diamond(tx0 + 4.5 * s, row_y + 4.8 * s, 4.0 * s, 4.0 * s, GOLD);
+    ui.text(tx0 + 12.0 * s, row_y + 0.4 * s, 9.2 * s, GOLD, &format!("{}", p.gold));
     let ph = ui::potion_hit(w, h);
     let pot_on = p.pots > 0 && p.potion_cd <= 0.0 && p.hp < max_hp - 0.5;
-    ui.rounded_rect(ph.x, ph.y, ph.w, ph.h, 7.0 * s, if pot_on { rgba(0x7A2A3A, 0.88) } else { rgba(0x241A10, 0.7) });
-    ui.rect_outline(ph.x, ph.y, ph.w, ph.h, 1.0, if pot_on { rgba(0xFF9AA8, 0.65) } else { rgba(0xFFFFFF, 0.14) });
-    ui.text_centered(ph.cx(), ph.cy() - 4.3 * s, 8.0 * s, if pot_on { [1.0, 0.92, 0.92, 1.0] } else { MUTED }, &format!("POTION X{}", p.pots));
-    let vh = ui::view_hit(w, h);
-    ui.rounded_rect(vh.x, vh.y, vh.w, vh.h, 7.0 * s, rgba(0x241A10, 0.7));
-    ui.rect_outline(vh.x, vh.y, vh.w, vh.h, 1.0, rgba(0xFFFFFF, 0.14));
-    ui.text_centered(vh.cx(), vh.cy() - 4.3 * s, 8.0 * s, MUTED, &format!("VIEW {}", g.cam_view));
+    if pot_on {
+        ui.rounded_rect(ph.x, ph.y, ph.w, ph.h, 7.0 * s, rgba(0x7A2A3A, 0.86));
+        ui.rect_outline(ph.x, ph.y, ph.w, ph.h, 1.0, rgba(0xFF9AA8, 0.65));
+    } else {
+        ui.rounded_rect(ph.x, ph.y, ph.w, ph.h, 7.0 * s, rgba(0x2A2016, 0.55));
+        ui.rect_outline(ph.x, ph.y, ph.w, ph.h, 1.0, rgba(0xFFECBE, 0.16));
+    }
+    ui.text_centered(ph.cx(), ph.cy() - 3.6 * s, 7.8 * s, if pot_on { [1.0, 0.92, 0.92, 1.0] } else { MUTED }, &format!("POTION {}", p.pots));
     let kt = format!("KILLS {}", p.kills);
-    let kw = ui::text_width_ui(&kt, 8.2 * s);
-    ui.text(sx0 + spw - 9.0 * s - kw, row_y + 0.6 * s, 8.2 * s, MUTED, &kt);
+    let kw = ui::text_width_ui(&kt, 8.4 * s);
+    ui.text(sx0 + spw - 11.0 * s - kw, row_y + 0.6 * s, 8.4 * s, MUTED, &kt);
 
-    // ---- pause button ----
+    // ---- top-right controls (HTML #ctrls .gb): TIME, SOUND, MENU ----
     for hit in ui::game_buttons(w, h) {
-        if hit.btn == Btn::Pause {
-            ui.circle(hit.cx(), hit.cy() + 1.5 * s, hit.r(), rgba(0x000000, 0.3), 22);
-            ui.circle(hit.cx(), hit.cy(), hit.r(), rgba(0xFFECBE, 0.35), 22);
-            ui.circle(hit.cx(), hit.cy(), hit.r() - 1.3 * s, rgba(0x241A10, 0.78), 22);
-            for k in [-1.0f32, 0.0, 1.0] {
-                ui.rect(hit.cx() - 7.0 * s, hit.cy() + k * 5.0 * s - 1.0 * s, 14.0 * s, 2.2 * s, TX);
+        match hit.btn {
+            Btn::Time => {
+                ui.glass_button(&hit, 12.0 * s, false);
+                ui.text_centered(hit.cx(), hit.cy() - 4.6 * s, 8.8 * s, TX, "TIME");
             }
+            Btn::Sound => {
+                ui.glass_button(&hit, 12.0 * s, g.sound_on);
+                let col = if g.sound_on { DARK } else { TX };
+                ui.text_centered(hit.cx(), hit.cy() - 4.6 * s, 8.6 * s, col, if g.sound_on { "SOUND ON" } else { "SOUND" });
+            }
+            Btn::Pause => {
+                ui.glass_button(&hit, 12.0 * s, false);
+                let ix = hit.x + 11.0 * s;
+                ui.rect(ix, hit.cy() - 5.0 * s, 2.6 * s, 10.0 * s, TX);
+                ui.rect(ix + 4.4 * s, hit.cy() - 5.0 * s, 2.6 * s, 10.0 * s, TX);
+                ui.text(hit.x + 25.0 * s, hit.cy() - 4.6 * s, 8.8 * s, TX, "MENU");
+            }
+            _ => {}
         }
     }
 
@@ -437,50 +447,59 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
     }
     if let Some((i, _)) = target {
         let e = &g.enemies[i];
-        let tw = 200.0 * s;
+        let tw = (320.0 * s).min(w * 0.40);
         let tx = w * 0.5 - tw * 0.5;
-        let ty = 51.0 * s;
-        ui.rounded_rect(tx - 8.0 * s, ty - 2.0 * s, tw + 16.0 * s, 24.0 * s, 9.0 * s, rgba(0x1E140C, 0.58));
-        ui.text_centered_shadow(w * 0.5, ty + 1.0 * s, 8.2 * s, [1.0, 0.82, 0.76, 1.0], &format!("{}  LV {}", e.kind.name(), e.lvl), false);
-        ui.bar(tx, ty + 12.0 * s, tw, 6.5 * s, e.hp / e.max_hp, rgba(0xE94B58, 1.0), rgba(0xFF9AA8, 1.0));
+        let ty = 12.0 * s;
+        ui.panel(tx - 10.0 * s, ty, tw + 20.0 * s, 42.0 * s, 16.0 * s);
+        ui.text_centered_shadow(w * 0.5, ty + 6.0 * s, 8.2 * s, [1.0, 0.86, 0.80, 1.0], &format!("{}  LV {}", e.kind.name(), e.lvl), false);
+        ui.bar(tx, ty + 21.0 * s, tw, 12.0 * s, e.hp / e.max_hp, rgba(0xFF4F6A, 1.0), rgba(0xFF9AA8, 1.0));
+        ui.text_centered(tx + tw * 0.5, ty + 23.4 * s, 7.2 * s, [1.0, 1.0, 1.0, 0.95], &format!("{:.0}/{:.0}", e.hp.ceil(), e.max_hp));
     }
 
-    // ---- action buttons ----
+    // ---- action orbs and pills (HTML #acts / #acts2) ----
     let elem = game::ELEMENTS[p.el];
     for hit in ui::game_buttons(w, h) {
         let r = hit.r();
         let cx = hit.cx();
         let cy = hit.cy();
         match hit.btn {
-            Btn::Pause => {}
+            Btn::Pause | Btn::Time | Btn::Sound => {}
             Btn::Attack => {
                 let hold = g.is_button_held(Btn::Attack);
-                ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.35), 30);
-                ui.circle(cx, cy, r, if hold { rgba(0xFFF0B8, 0.95) } else { rgba(0xFFECBE, 0.55) }, 30);
-                ui.circle(cx, cy, r - 2.0 * s, if hold { rgba(0xD18A30, 0.90) } else { rgba(0xA7682A, 0.82) }, 30);
-                ui.circle(cx, cy - r * 0.25, r * 0.6, [1.0, 0.93, 0.75, 0.20], 24);
+                let (inner, outer) = if hold {
+                    (rgba(0xFFF0B0, 0.96), rgba(0xC97A1E, 0.94))
+                } else {
+                    (rgba(0xFFD486, 0.90), rgba(0x9A4A12, 0.90))
+                };
+                ab_orb(ui, &hit, s, inner, outer, [1.0, 0.62, 0.22, if hold { 0.42 } else { 0.20 }]);
                 // crossed blades
-                ui.line(cx - 13.0 * s, cy - 18.0 * s, cx + 13.0 * s, cy + 2.0 * s, 2.8 * s, [1.0, 0.96, 0.82, 0.95]);
-                ui.line(cx + 13.0 * s, cy - 18.0 * s, cx - 13.0 * s, cy + 2.0 * s, 2.8 * s, [1.0, 0.96, 0.82, 0.95]);
-                ui.line(cx - 13.0 * s, cy - 6.0 * s, cx - 17.0 * s, cy - 1.0 * s, 2.6 * s, [0.35, 0.22, 0.12, 0.95]);
-                ui.line(cx + 13.0 * s, cy - 6.0 * s, cx + 17.0 * s, cy - 1.0 * s, 2.6 * s, [0.35, 0.22, 0.12, 0.95]);
-                ui.text_centered_shadow(cx, cy + 12.0 * s, 10.0 * s, [1.0, 0.97, 0.88, 1.0], "ATTACK", true);
+                let oy = -3.0 * s;
+                ui.line(cx - 12.0 * s, cy - 15.0 * s + oy, cx + 12.0 * s, cy + 3.0 * s + oy, 2.6 * s, [1.0, 0.98, 0.88, 0.95]);
+                ui.line(cx + 12.0 * s, cy - 15.0 * s + oy, cx - 12.0 * s, cy + 3.0 * s + oy, 2.6 * s, [1.0, 0.98, 0.88, 0.95]);
+                ui.line(cx - 12.0 * s, cy - 4.0 * s + oy, cx - 16.0 * s, cy + 1.0 * s + oy, 2.6 * s, [0.35, 0.22, 0.12, 0.95]);
+                ui.line(cx + 12.0 * s, cy - 4.0 * s + oy, cx + 16.0 * s, cy + 1.0 * s + oy, 2.6 * s, [0.35, 0.22, 0.12, 0.95]);
+                ui.text_centered_shadow(cx, cy + 14.0 * s, 8.8 * s, [1.0, 0.98, 0.90, 1.0], "ATTACK", true);
             }
             Btn::Jump => {
                 let hold = g.is_button_held(Btn::Jump);
-                circle_button(ui, &hit, s, if hold { rgba(0xFFD98A, 0.88) } else { rgba(0x241A10, 0.72) }, TX);
-                ui.text_centered(cx, cy - 11.0 * s, 9.0 * s, TX, "JUMP");
-                ui.text_centered(cx, cy + 2.0 * s, 6.6 * s, if p.fly { GOLD } else { MUTED }, if p.fly { "RISE" } else { "HOP" });
+                if hold {
+                    ab_orb(ui, &hit, s, rgba(0xFFECB0, 0.90), rgba(0xC98A2C, 0.90), [1.0, 0.72, 0.30, 0.30]);
+                } else {
+                    ab_orb(ui, &hit, s, rgba(0xFFF4D2, 0.30), rgba(0x241C14, 0.72), [0.0, 0.0, 0.0, 0.0]);
+                }
+                let fg = if hold { DARK } else { TX };
+                ui.text_centered(cx, cy - 10.0 * s, 8.6 * s, fg, "JUMP");
+                ui.text_centered(cx, cy + 2.0 * s, 6.4 * s, if hold { DARK } else if p.fly { GOLD } else { MUTED }, if p.fly { "RISE" } else { "HOP" });
             }
             Btn::Dodge => {
-                circle_button(ui, &hit, s, rgba(0x241A10, 0.72), TX);
-                ui.text_centered(cx, cy - 12.0 * s, 8.8 * s, TX, "DODGE");
+                ab_orb(ui, &hit, s, rgba(0xFFF4D2, 0.30), rgba(0x241C14, 0.72), [0.70, 0.92, 1.0, 0.16]);
+                ui.text_centered(cx, cy - 11.0 * s, 8.0 * s, TX, "DODGE");
                 if p.dodge_cd > 0.0 {
                     let frac = (p.dodge_cd / 0.85).clamp(0.0, 1.0);
                     ui.arc(cx, cy, r - 2.5 * s, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (1.0 - frac), 2.5 * s, rgba(0x9FDFFF, 0.85), 28);
-                    ui.text_centered(cx, cy + 2.0 * s, 8.0 * s, MUTED, "WAIT");
+                    ui.text_centered(cx, cy + 2.0 * s, 7.4 * s, MUTED, "WAIT");
                 } else {
-                    ui.text_centered(cx, cy + 2.0 * s, 6.6 * s, MUTED, "DASH");
+                    ui.text_centered(cx, cy + 2.0 * s, 6.2 * s, MUTED, "DASH");
                 }
             }
             Btn::Skill => {
@@ -493,13 +512,16 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
                 let alpha = if can { 1.0 } else { 0.55 };
                 let c = elem.color;
                 let charging = g.charge.filter(|(e, _, _)| *e == p.el);
-                ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.35), 28);
-                ui.circle(cx, cy, r, [c[0], c[1], c[2], 0.85 * alpha], 28);
-                ui.circle(cx, cy, r - 2.0 * s, if sk.super_skill { rgba(0x4E2E18, 0.85) } else { rgba(0x1E140C, 0.80) }, 28);
+                let inner = [c[0] * 0.45 + 0.55, c[1] * 0.45 + 0.55, c[2] * 0.45 + 0.55, 0.92 * alpha];
+                let outer = [c[0] * 0.42, c[1] * 0.42, c[2] * 0.42, 0.88 * alpha];
+                ab_orb(ui, &hit, s, inner, outer, [c[0], c[1], c[2], if can { 0.34 } else { 0.12 }]);
+                if sk.super_skill {
+                    ui.circle(cx, cy, r - 3.0 * s, rgba(0x3A2210, 0.55), 26);
+                }
                 let tiny = if locked { "LOCKED".to_string() } else { format!("{} MP", sk.mp as i32) };
-                let bottom = if locked { "LV 8" } else if sk.super_skill { "SUPER" } else { "SKILL" };
-                ui.text_centered(cx, cy - 16.0 * s, 6.0 * s, [c[0] * 0.75 + 0.25, c[1] * 0.75 + 0.25, c[2] * 0.75 + 0.25, alpha], sk.name);
-                ui.text_centered(cx, cy - 4.0 * s, 9.0 * s, if sk.super_skill { [1.0, 0.9, 0.6, 1.0] } else { white_a(alpha) }, bottom);
+                let bottom = if locked { "LV 8" } else if sk.super_skill { "SUPER" } else if sk.charge { "HOLD" } else { "SKILL" };
+                ui.text_centered(cx, cy - 16.0 * s, 5.8 * s, [c[0] * 0.65 + 0.35, c[1] * 0.65 + 0.35, c[2] * 0.65 + 0.35, alpha], sk.name);
+                ui.text_centered_shadow(cx, cy - 4.0 * s, 9.0 * s, if sk.super_skill { [1.0, 0.92, 0.66, 1.0] } else { white_a(alpha) }, bottom, true);
                 ui.text_centered(cx, cy + 8.0 * s, 6.4 * s, MUTED, &tiny);
                 if let Some((_, _, t)) = charging {
                     let frac = (t / 1.15).clamp(0.0, 1.0);
@@ -508,54 +530,72 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
                 } else if cd > 0.0 {
                     let frac = (cd / cd_max.max(0.1)).clamp(0.0, 1.0);
                     ui.arc(cx, cy, r - 2.2 * s, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac, 3.0 * s, rgba(0xFFFFFF, 0.75), 30);
-                    ui.circle(cx, cy, r - 4.0 * s, rgba(0x120C06, 0.50), 26);
+                    ui.circle(cx, cy, r - 4.0 * s, rgba(0x120C06, 0.52), 26);
                     ui.text_centered(cx, cy - 5.0 * s, 11.5 * s, TX, &format!("{:.1}", cd));
                 }
             }
             Btn::SkillCycle => {
                 let c = elem.color;
-                ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.35), 24);
-                ui.circle(cx, cy, r, [c[0], c[1], c[2], 0.88], 24);
-                ui.circle(cx, cy, r - 2.0 * s, rgba(0x1E140C, 0.80), 24);
-                ui.text_centered(cx, cy - 11.0 * s, 7.6 * s, [c[0] * 0.75 + 0.25, c[1] * 0.75 + 0.25, c[2] * 0.75 + 0.25, 1.0], elem.name);
-                ui.text_centered(cx, cy + 2.0 * s, 6.4 * s, MUTED, "NEXT SKILL");
-            }
-            Btn::Fly => {
-                circle_button(ui, &hit, s, if p.fly { rgba(0xFFD98A, 0.88) } else { rgba(0x241A10, 0.72) }, if p.fly { DARK } else { TX });
-                ui.text_centered(cx, cy - 10.0 * s, 8.8 * s, if p.fly { DARK } else { TX }, "FLY");
-                ui.text_centered(cx, cy + 2.5 * s, 6.4 * s, if p.fly { DARK } else { MUTED }, if p.fly { "ON" } else { "OFF" });
-            }
-            Btn::Sprint => {
-                circle_button(ui, &hit, s, if p.sprint { rgba(0xFFD98A, 0.88) } else { rgba(0x241A10, 0.72) }, if p.sprint { DARK } else { TX });
-                ui.text_centered(cx, cy - 10.0 * s, 8.4 * s, if p.sprint { DARK } else { TX }, "SPRINT");
-                ui.text_centered(cx, cy + 2.5 * s, 6.4 * s, if p.sprint { DARK } else { MUTED }, if p.sprint { "ON" } else { "OFF" });
+                let inner = [c[0] * 0.45 + 0.55, c[1] * 0.45 + 0.55, c[2] * 0.45 + 0.55, 0.90];
+                let outer = [c[0] * 0.40, c[1] * 0.40, c[2] * 0.40, 0.86];
+                ab_orb(ui, &hit, s, inner, outer, [c[0], c[1], c[2], 0.22]);
+                ui.text_centered(cx, cy - 9.5 * s, 7.4 * s, [c[0] * 0.65 + 0.35, c[1] * 0.65 + 0.35, c[2] * 0.65 + 0.35, 1.0], elem.name);
+                ui.text_centered(cx, cy + 2.0 * s, 6.0 * s, MUTED, "SWITCH");
             }
             Btn::Element => {
                 let c = elem.color;
-                ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.35), 24);
-                ui.circle(cx, cy, r, [c[0], c[1], c[2], 0.88], 24);
-                ui.circle(cx, cy, r - 2.0 * s, rgba(0x1E140C, 0.80), 24);
-                ui.text_centered(cx, cy - 11.0 * s, 8.4 * s, [c[0] * 0.75 + 0.25, c[1] * 0.75 + 0.25, c[2] * 0.75 + 0.25, 1.0], elem.name);
-                ui.text_centered(cx, cy + 2.0 * s, 6.5 * s, MUTED, "ELEMENT");
+                let inner = [c[0] * 0.45 + 0.55, c[1] * 0.45 + 0.55, c[2] * 0.45 + 0.55, 0.90];
+                let outer = [c[0] * 0.40, c[1] * 0.40, c[2] * 0.40, 0.86];
+                ab_orb(ui, &hit, s, inner, outer, [c[0], c[1], c[2], 0.22]);
+                ui.text_centered(cx, cy - 9.0 * s, 7.0 * s, [c[0] * 0.65 + 0.35, c[1] * 0.65 + 0.35, c[2] * 0.65 + 0.35, 1.0], elem.name);
+                ui.text_centered(cx, cy + 2.5 * s, 6.0 * s, MUTED, "ELEMENT");
+            }
+            Btn::Fly => {
+                ui.pill(&hit, p.fly);
+                let col = if p.fly { DARK } else { TX };
+                ui.text(hit.x + 12.0 * s, hit.cy() - 4.6 * s, 8.8 * s, col, "FLY");
+                let st = if p.fly { "ON" } else { "OFF" };
+                let sw = ui::text_width_ui(st, 8.2 * s);
+                ui.text(hit.x + hit.w - 12.0 * s - sw, hit.cy() - 4.4 * s, 8.2 * s, col, st);
+            }
+            Btn::Sprint => {
+                ui.pill(&hit, p.sprint);
+                let col = if p.sprint { DARK } else { TX };
+                ui.text(hit.x + 12.0 * s, hit.cy() - 4.6 * s, 8.8 * s, col, "SPRINT");
+                let st = if p.sprint { "ON" } else { "OFF" };
+                let sw = ui::text_width_ui(st, 8.2 * s);
+                ui.text(hit.x + hit.w - 12.0 * s - sw, hit.cy() - 4.4 * s, 8.2 * s, col, st);
             }
             _ => {}
         }
     }
+    // View pill: lowest pill in the left stack.
+    {
+        let vh = ui::view_hit(w, h);
+        ui.pill(&vh, false);
+        ui.text(vh.x + 12.0 * s, vh.cy() - 4.6 * s, 8.8 * s, TX, "VIEW");
+        let vt = format!("{}", g.cam_view);
+        let vw = ui::text_width_ui(&vt, 8.2 * s);
+        ui.text(vh.x + vh.w - 12.0 * s - vw, vh.cy() - 4.4 * s, 8.2 * s, GOLD, &vt);
+    }
 
-    // ---- joystick ----
+    // ---- joystick (HTML #joy): 132 px ring with a gold knob at 35% / 30% light ----
     if !g.dialogue_open && p.dead_t <= 0.0 {
         let (jx, jy) = ui::joy_center(w, h, s);
         let jr = ui::joy_radius(s);
-        ui.circle(jx, jy, jr, rgba(0xFFECBE, 0.13), 32);
-        ui.ring(jx, jy, jr, jr - 1.5 * s, rgba(0xFFECBE, 0.35), 32);
-        ui.circle(jx + g.joy.x * jr * 0.48, jy - g.joy.y * jr * 0.48, jr * 0.40, rgba(0xFFE3A0, 0.62), 26);
-        ui.circle(jx + g.joy.x * jr * 0.48 - jr * 0.10, jy - g.joy.y * jr * 0.48 - jr * 0.12, jr * 0.20, rgba(0xFFFFFF, 0.32), 20);
+        ui.circle(jx, jy, jr, rgba(0xFFECBE, 0.10), 36);
+        ui.circle(jx, jy, jr * 0.62, rgba(0xFFECBE, 0.05), 28);
+        ui.ring(jx, jy, jr, jr - 1.4 * s, rgba(0xFFECBE, 0.30), 36);
+        let kx = jx + g.joy.x * jr * 0.44;
+        let ky = jy - g.joy.y * jr * 0.44;
+        ui.circle(kx, ky + 2.5 * s, jr * 0.43, rgba(0x000000, 0.38), 26);
+        ui.circle_radial(kx, ky, jr * 0.42, rgba(0xFFF2C4, 0.96), rgba(0xD99A35, 0.96), 28);
         if grp_alpha(g.joy) < 0.05 {
             ui.text_centered(jx, jy - 4.0 * s, 6.8 * s, white_a(0.5), "MOVE");
         }
     }
 
-    // ---- interaction prompt ----
+    // ---- interaction prompt (HTML #prompt): glass card 150 px above the bottom ----
     if let Some(it) = &g.interact {
         if !g.dialogue_open && p.dead_t <= 0.0 {
             let hit = ui::interact_hit(w, h);
@@ -564,8 +604,10 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
                 game::Interact::Rest(_) => "REST AT WAYSTONE",
                 game::Interact::Teleport(_) => "TELEPORT TO DAWNREST",
             };
-            ui.gold_button(&hit, 14.0 * s);
-            ui.text_centered_shadow(hit.cx(), hit.cy() - 6.5 * s, 10.5 * s, DARK, label, true);
+            let tw = (ui::text_width_ui(label, 9.8 * s) + 34.0 * s).max(hit.w);
+            let px = w * 0.5 - tw * 0.5;
+            ui.panel(px, hit.y, tw, hit.h, 14.0 * s);
+            ui.text_centered_shadow(w * 0.5, hit.y + 13.6 * s, 9.8 * s, [1.0, 0.92, 0.70, 1.0], label, true);
         }
     }
 
@@ -636,17 +678,17 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         }
     }
 
-    // ---- toasts ----
-    let mut ty = 84.0 * s;
+    // ---- toasts (HTML #toasts): glass pills at 66 px from the top ----
+    let mut ty = 66.0 * s;
     for (msg, t) in &g.toasts {
-        let a = ((*t / 0.35).clamp(0.0, 1.0) * (1.0 - ((*t - 2.75).max(0.0) / 0.45).clamp(0.0, 1.0))).max(0.0);
-        let tw = ui::text_width_ui(msg, 9.0 * s);
-        let bw = tw + 26.0 * s;
+        let a = ((*t / 0.35).clamp(0.0, 1.0) * (1.0 - ((*t - 3.0).max(0.0) / 0.5).clamp(0.0, 1.0))).max(0.0);
+        let tw = ui::text_width_ui(msg, 9.2 * s);
+        let bw = tw + 28.0 * s;
         let bx = w * 0.5 - bw * 0.5;
-        ui.rounded_rect(bx, ty, bw, 23.0 * s, 11.0 * s, rgba(0xFFECBE, 0.20 * a));
-        ui.rounded_rect(bx + 1.0, ty + 1.0, bw - 2.0, 21.0 * s, 10.0 * s, rgba(0x1E140C, 0.80 * a));
-        ui.text_centered(w * 0.5, ty + 5.6 * s, 9.0 * s, white_a(0.95 * a), msg);
-        ty += 26.0 * s;
+        ui.rounded_rect(bx, ty, bw, 30.0 * s, 12.0 * s, rgba(0xFFECBE, 0.30 * a));
+        ui.rounded_rect(bx + 1.0, ty + 1.0, bw - 2.0, 28.0 * s, 11.0 * s, rgba(0x1E1610, 0.72 * a));
+        ui.text_centered(w * 0.5, ty + 9.6 * s, 9.2 * s, white_a(0.95 * a), msg);
+        ty += 36.0 * s;
     }
 
     // ---- centre banner ----
@@ -703,14 +745,20 @@ fn grp_alpha(v: V2) -> f32 {
     (v.x * v.x + v.y * v.y).sqrt()
 }
 
-fn circle_button(ui: &mut UiBatch, hit: &Hit, s: f32, bg: [f32; 4], _fg: [f32; 4]) {
+/// Round action button (HTML `.ab`): soft glow, thin cream border, radial gradient at 35% / 30%,
+/// drop shadow and a light top-left rim.
+fn ab_orb(ui: &mut UiBatch, hit: &Hit, s: f32, inner: [f32; 4], outer: [f32; 4], glow: [f32; 4]) {
     let cx = hit.cx();
     let cy = hit.cy();
     let r = hit.r();
-    ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.32), 24);
-    ui.circle(cx, cy, r, rgba(0xFFECBE, 0.42), 24);
-    ui.circle(cx, cy, r - 1.6 * s, bg, 24);
-    ui.arc(cx, cy, r * 0.62, -2.8, -1.25, 1.6 * s, [1.0, 1.0, 1.0, 0.07], 10);
+    if glow[3] > 0.0 {
+        ui.circle(cx, cy, r + 6.0 * s, [glow[0], glow[1], glow[2], glow[3] * 0.45], 26);
+        ui.circle(cx, cy, r + 2.5 * s, [glow[0], glow[1], glow[2], glow[3] * 0.75], 26);
+    }
+    ui.circle(cx, cy + 3.0 * s, r, rgba(0x000000, 0.34), 30);
+    ui.circle(cx, cy, r + 1.2 * s, rgba(0xFFECBE, 0.42), 30);
+    ui.circle_radial(cx, cy, r, inner, outer, 30);
+    ui.arc(cx, cy, r * 0.78, -2.75, -1.25, 1.4 * s, [1.0, 1.0, 1.0, 0.14], 12);
 }
 
 fn draw_minimap(g: &Game, ui: &mut UiBatch) {
@@ -819,44 +867,48 @@ fn draw_dialogue(g: &Game, ui: &mut UiBatch) {
     let s = ui::ui_scale(w, h);
     ui.rect(0.0, 0.0, w, h, rgba(0x120C06, 0.55));
     let r = ui::dialogue_rects(w, h);
-    ui.panel(r.x, r.y, r.w, r.h, 18.0 * s);
+    ui.panel(r.x, r.y, r.w, r.h, 16.0 * s);
 
-    // Portrait medallion: a hooded elder drawn from simple shapes.
-    let px = r.x + 44.0 * s;
-    let py = r.y + 40.0 * s;
-    let pr = 25.0 * s;
-    ui.circle(px, py + 1.5 * s, pr + 2.0 * s, rgba(0x000000, 0.35), 26);
-    ui.circle(px, py, pr, AUGHT, 26);
-    ui.circle(px, py, pr - 1.6 * s, rgba(0x1A2A46, 1.0), 26);
+    // Portrait: 56 px rounded square tile (HTML #cport) with the hooded elder.
+    let tx = r.x + 12.0 * s;
+    let ty = r.y + 12.0 * s;
+    let ts = 56.0 * s;
+    ui.rounded_rect(tx, ty, ts, ts, 12.0 * s, rgba(0xFFECBE, 0.34));
+    ui.rounded_rect(tx + 1.2 * s, ty + 1.2 * s, ts - 2.4 * s, ts - 2.4 * s, 11.0 * s, rgba(0x241C34, 1.0));
+    ui.rounded_rect(tx + 1.2 * s, ty + 1.2 * s, ts - 2.4 * s, (ts - 2.4 * s) * 0.45, 11.0 * s, rgba(0xFFE0A0, 0.07));
+    let px = tx + ts * 0.5;
+    let py = ty + ts * 0.54;
+    let pr = ts * 0.40;
     // hood
-    ui.diamond(px, py - 4.0 * s, pr * 0.72, pr * 0.70, rgba(0x5A4E8A, 1.0));
-    // face
-    ui.circle(px, py - 1.0 * s, pr * 0.38, rgba(0xE2B68C, 1.0), 16);
-    // beard
-    ui.diamond(px, py + 9.0 * s, pr * 0.36, pr * 0.50, rgba(0xE8E4DE, 1.0));
+    ui.diamond(px, py - pr * 0.30, pr * 0.86, pr * 0.80, rgba(0x5A4E8A, 1.0));
+    // face and beard
+    ui.circle(px, py - pr * 0.06, pr * 0.46, rgba(0xE2B68C, 1.0), 16);
+    ui.diamond(px, py + pr * 0.44, pr * 0.42, pr * 0.56, rgba(0xE8E4DE, 1.0));
     // eyes
-    ui.circle(px - 4.0 * s, py - 3.0 * s, 1.2 * s, rgba(0x1B1A25, 1.0), 6);
-    ui.circle(px + 4.0 * s, py - 3.0 * s, 1.2 * s, rgba(0x1B1A25, 1.0), 6);
+    ui.circle(px - pr * 0.17, py - pr * 0.10, 1.2 * s, rgba(0x1B1A25, 1.0), 6);
+    ui.circle(px + pr * 0.17, py - pr * 0.10, 1.2 * s, rgba(0x1B1A25, 1.0), 6);
 
-    ui.text(r.x + 82.0 * s, r.y + 16.0 * s, 14.0 * s, GOLD, &g.dialogue_title());
-    ui.text(r.x + 82.0 * s, r.y + 36.0 * s, 8.4 * s, MUTED, &g.dialogue_role());
-    // divider
-    ui.rect(r.x + 82.0 * s, r.y + 51.0 * s, r.w - 160.0 * s, 1.2, rgba(0xFFECBE, 0.22));
+    // Name, role and divider (HTML #cname / #crole).
+    let nx = tx + ts + 12.0 * s;
+    ui.text_bold(nx, r.y + 14.0 * s, 14.0 * s, GOLD, &g.dialogue_title());
+    ui.text(nx, r.y + 34.0 * s, 8.4 * s, MUTED, &g.dialogue_role());
+    ui.rect(nx, r.y + 50.0 * s, r.close.x - 10.0 * s - nx, 1.2, rgba(0xFFECBE, 0.22));
 
-    // close button
-    ui.circle(r.close.cx(), r.close.cy(), r.close.r(), rgba(0xFFECBE, 0.30), 18);
-    ui.circle(r.close.cx(), r.close.cy(), r.close.r() - 1.3 * s, rgba(0x14203A, 0.9), 18);
-    ui.line(r.close.cx() - 4.0 * s, r.close.cy() - 4.0 * s, r.close.cx() + 4.0 * s, r.close.cy() + 4.0 * s, 2.0 * s, TX);
-    ui.line(r.close.cx() + 4.0 * s, r.close.cy() - 4.0 * s, r.close.cx() - 4.0 * s, r.close.cy() + 4.0 * s, 2.0 * s, TX);
+    // Close button: `.gb` square.
+    ui.glass_button(&r.close, 12.0 * s, false);
+    let ccx = r.close.cx();
+    let ccy = r.close.cy();
+    ui.line(ccx - 4.5 * s, ccy - 4.5 * s, ccx + 4.5 * s, ccy + 4.5 * s, 2.0 * s, TX);
+    ui.line(ccx + 4.5 * s, ccy - 4.5 * s, ccx - 4.5 * s, ccy + 4.5 * s, 2.0 * s, TX);
 
     let text = g.dialogue_text();
-    ui.wrapped(r.x + 18.0 * s, r.y + 64.0 * s, 10.2 * s, TX, &text, r.w - 36.0 * s, 14.6 * s);
+    ui.wrapped(r.x + 14.0 * s, r.y + 78.0 * s, 10.4 * s, TX, &text, r.w - 28.0 * s, 15.0 * s);
 
     let labels = g.dialogue_button_labels();
     ui.gold_button(&r.a, 11.0 * s);
-    ui.text_centered_shadow(r.a.cx(), r.a.cy() - 6.0 * s, 10.0 * s, DARK, &labels.0, true);
+    ui.text_centered_shadow(r.a.cx(), r.a.cy() - 5.2 * s, 9.6 * s, DARK, &labels.0, true);
     ui.glass_button(&r.b, 11.0 * s, false);
-    ui.text_centered(r.b.cx(), r.b.cy() - 5.0 * s, 10.0 * s, TX, &labels.1);
+    ui.text_centered(r.b.cx(), r.b.cy() - 5.2 * s, 9.6 * s, TX, &labels.1);
 
     let _ = (clamp(0.0, 0.0, 1.0), V3::ZERO);
 }

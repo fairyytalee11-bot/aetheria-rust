@@ -76,36 +76,53 @@ pub fn ui_scale(w: f32, h: f32) -> f32 {
     (h / 390.0).min(w / 760.0).clamp(0.72, 2.6)
 }
 
+/// Joystick: HTML #joy is 132 px wide, 26 px from the left and 30 px from the bottom.
 pub fn joy_center(w: f32, h: f32, s: f32) -> (f32, f32) {
     let _ = w;
-    (20.0 * s + 60.0 * s, h - 20.0 * s - 60.0 * s)
+    (92.0 * s, h - 96.0 * s)
 }
 pub fn joy_radius(s: f32) -> f32 {
-    58.0 * s
+    66.0 * s
 }
 
+/// Top-left stats panel: (x, y, w, h). Same split as HTML #stats.
+pub fn stats_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let s = ui_scale(w, h);
+    let _ = h;
+    (10.0 * s, 10.0 * s, 244.0 * s, 98.0 * s)
+}
+
+/// Potion chip in the bottom row of the stats panel.
 pub fn potion_hit(w: f32, h: f32) -> Hit {
     let s = ui_scale(w, h);
-    let _ = h;
+    let (_, sy, _, _) = stats_rect(w, h);
     Hit {
         btn: Btn::Potion,
-        x: 10.0 * s + 104.0 * s,
-        y: 10.0 * s + 60.0 * s,
-        w: 72.0 * s,
-        h: 20.0 * s,
+        x: 129.0 * s,
+        y: sy + 75.0 * s,
+        w: 58.0 * s,
+        h: 19.0 * s,
     }
 }
 
-pub fn view_hit(w: f32, h: f32) -> Hit {
+/// Left pill stack (HTML #acts2): FLY, SPRINT, VIEW. It sits above the joystick and
+/// never overlaps the stats panel on short screens.
+pub fn pill_hit(w: f32, h: f32, btn: Btn, idx: usize) -> Hit {
     let s = ui_scale(w, h);
-    let _ = h;
+    let (_, sy, _, sh) = stats_rect(w, h);
+    let top = (h - 286.0 * s).max(sy + sh + 8.0 * s);
     Hit {
-        btn: Btn::View,
-        x: 10.0 * s + 180.0 * s,
-        y: 10.0 * s + 60.0 * s,
-        w: 64.0 * s,
-        h: 20.0 * s,
+        btn,
+        x: 10.0 * s,
+        y: top + idx as f32 * 40.0 * s,
+        w: 112.0 * s,
+        h: 34.0 * s,
     }
+}
+
+/// View pill in the left pill stack (lowest pill).
+pub fn view_hit(w: f32, h: f32) -> Hit {
+    pill_hit(w, h, Btn::View, 2)
 }
 
 fn circle_hit(btn: Btn, cx: f32, cy: f32, r: f32) -> Hit {
@@ -118,29 +135,43 @@ fn circle_hit(btn: Btn, cx: f32, cy: f32, r: f32) -> Hit {
     }
 }
 
+/// All touch targets. Action orbs follow the HTML #acts offsets (r, b, s):
+/// the centre sits r px from the right and b px from the bottom, the size is s px.
 pub fn game_buttons(w: f32, h: f32) -> Vec<Hit> {
     let s = ui_scale(w, h);
+    let top_y = 10.0 * s;
+    let th = 33.0 * s;
+    let gap = 6.0 * s;
+    let pause_w = 78.0 * s;
+    let snd_w = 78.0 * s;
+    let time_w = 64.0 * s;
+    let pause_x = w - 10.0 * s - pause_w;
+    let snd_x = pause_x - gap - snd_w;
+    let time_x = snd_x - gap - time_w;
     vec![
-        circle_hit(Btn::Attack, w - 58.0 * s, h - 58.0 * s, 45.0 * s),
-        circle_hit(Btn::Jump, w - 152.0 * s, h - 43.0 * s, 30.0 * s),
-        circle_hit(Btn::Dodge, w - 53.0 * s, h - 146.0 * s, 30.0 * s),
-        circle_hit(Btn::Skill, w - 150.0 * s, h - 118.0 * s, 36.0 * s),
-        circle_hit(Btn::SkillCycle, w - 252.0 * s, h - 178.0 * s, 28.0 * s),
-        circle_hit(Btn::Fly, w - 252.0 * s, h - 46.0 * s, 28.0 * s),
-        circle_hit(Btn::Sprint, w - 250.0 * s, h - 112.0 * s, 28.0 * s),
-        circle_hit(Btn::Element, w - 148.0 * s, h - 186.0 * s, 28.0 * s),
-        circle_hit(Btn::Pause, w - 34.0 * s, 30.0 * s, 24.0 * s),
+        circle_hit(Btn::Attack, w - 46.0 * s, h - 40.0 * s, 42.0 * s),
+        circle_hit(Btn::Jump, w - 128.0 * s, h - 38.0 * s, 29.0 * s),
+        circle_hit(Btn::Dodge, w - 196.0 * s, h - 38.0 * s, 26.0 * s),
+        circle_hit(Btn::Skill, w - 44.0 * s, h - 136.0 * s, 35.0 * s),
+        circle_hit(Btn::SkillCycle, w - 110.0 * s, h - 182.0 * s, 25.0 * s),
+        circle_hit(Btn::Element, w - 46.0 * s, h - 218.0 * s, 25.0 * s),
+        pill_hit(w, h, Btn::Fly, 0),
+        pill_hit(w, h, Btn::Sprint, 1),
+        Hit { btn: Btn::Time, x: time_x, y: top_y, w: time_w, h: th },
+        Hit { btn: Btn::Sound, x: snd_x, y: top_y, w: snd_w, h: th },
+        Hit { btn: Btn::Pause, x: pause_x, y: top_y, w: pause_w, h: th },
     ]
 }
 
+/// Gold interaction prompt: HTML #prompt sits 150 px above the bottom edge.
 pub fn interact_hit(w: f32, h: f32) -> Hit {
     let s = ui_scale(w, h);
     Hit {
         btn: Btn::Interact,
-        x: w * 0.5 - 92.0 * s,
-        y: h - 78.0 * s,
-        w: 184.0 * s,
-        h: 42.0 * s,
+        x: w * 0.5 - 100.0 * s,
+        y: h - 190.0 * s,
+        w: 200.0 * s,
+        h: 40.0 * s,
     }
 }
 
@@ -209,23 +240,24 @@ pub struct DialogueRects {
     pub close: Hit,
 }
 
+/// Dialogue card: HTML #card is min(560 px, 100vw - 20 px) wide, 20 px above the bottom.
 pub fn dialogue_rects(w: f32, h: f32) -> DialogueRects {
     let s = ui_scale(w, h);
-    let cw = (580.0 * s).min(w - 24.0);
-    let ch = 198.0 * s;
+    let cw = (560.0 * s).min(w - 20.0 * s);
+    let ch = 196.0 * s;
     let x = (w - cw) * 0.5;
-    let y = h - ch - 12.0 * s;
-    let gap = 8.0 * s;
-    let bw = (cw - 28.0 * s - gap) * 0.5;
-    let by = y + ch - 50.0 * s;
+    let y = h - ch - 20.0 * s;
+    let gap = 6.0 * s;
+    let bw = (cw - 24.0 * s - gap) * 0.5;
+    let by = y + ch - 12.0 * s - 38.0 * s;
     DialogueRects {
         x,
         y,
         w: cw,
         h: ch,
-        a: Hit { btn: Btn::DialogueA, x: x + 14.0 * s, y: by, w: bw, h: 38.0 * s },
-        b: Hit { btn: Btn::DialogueB, x: x + 14.0 * s + bw + gap, y: by, w: bw, h: 38.0 * s },
-        close: circle_hit(Btn::DialogueClose, x + cw - 24.0 * s, y + 24.0 * s, 16.0 * s),
+        a: Hit { btn: Btn::DialogueA, x: x + 12.0 * s, y: by, w: bw, h: 38.0 * s },
+        b: Hit { btn: Btn::DialogueB, x: x + 12.0 * s + bw + gap, y: by, w: bw, h: 38.0 * s },
+        close: Hit { btn: Btn::DialogueClose, x: x + cw - 46.0 * s, y: y + 23.0 * s, w: 34.0 * s, h: 34.0 * s },
     }
 }
 
@@ -280,6 +312,28 @@ impl UiBatch {
         self.vert(x, y, top);
         self.vert(x + w, y + h, bottom);
         self.vert(x, y + h, bottom);
+    }
+    /// Filled circle with an off-centre radial gradient (HTML `radial-gradient(circle at 35% 30%, inner, outer)`).
+    pub fn circle_radial(&mut self, cx: f32, cy: f32, r: f32, inner: [f32; 4], outer: [f32; 4], segs: usize) {
+        if r <= 0.0 {
+            return;
+        }
+        self.circle(cx, cy, r, outer, segs);
+        let fx = cx - r * 0.30;
+        let fy = cy - r * 0.42;
+        let n = segs.max(3);
+        let mut prev = [cx + r, cy];
+        for i in 1..=n {
+            let a = std::f32::consts::TAU * i as f32 / n as f32;
+            let p = [cx + a.cos() * r, cy + a.sin() * r];
+            self.tri_fx(fx, fy, inner, prev[0], prev[1], outer, p[0], p[1], outer);
+            prev = p;
+        }
+    }
+    fn tri_fx(&mut self, ax: f32, ay: f32, ac: [f32; 4], bx: f32, by: f32, bc: [f32; 4], cx: f32, cy: f32, cc: [f32; 4]) {
+        self.vert(ax, ay, ac);
+        self.vert(bx, by, bc);
+        self.vert(cx, cy, cc);
     }
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, col: [f32; 4], segs: usize) {
         if r <= 0.0 {
@@ -373,30 +427,39 @@ impl UiBatch {
             }
         }
     }
+    /// Glass panel: 1 px cream border, dark warm glass fill, soft shadow and top highlight (HTML `.glass`).
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        let border = rgba(0xE9B95E, 0.90);
-        let bg = rgba(0x2B1D11, 0.88);
-        self.rounded_rect(x + 1.0, y + 2.0, w, h, r, rgba(0x000000, 0.30));
+        let border = rgba(0xFFECBE, 0.34);
+        let bg = rgba(0x1E1610, 0.68);
+        self.rounded_rect(x + 1.0, y + 2.5, w, h, r, rgba(0x000000, 0.32));
         self.rounded_rect(x, y, w, h, r, border);
-        self.rounded_rect(x + 1.4, y + 1.4, w - 2.8, h - 2.8, (r - 1.4).max(0.0), bg);
-        self.rounded_rect(x + 1.4, y + 1.4, w - 2.8, (h - 2.8) * 0.45, (r - 1.4).max(0.0), rgba(0xFFE0A0, 0.06));
+        self.rounded_rect(x + 1.2, y + 1.2, w - 2.4, h - 2.4, (r - 1.2).max(0.0), bg);
+        self.rounded_rect(x + 1.2, y + 1.2, w - 2.4, (h - 2.4) * 0.42, (r - 1.2).max(0.0), rgba(0xFFFFFF, 0.07));
     }
+    /// Gold primary button: HTML linear-gradient(145deg, #ffe09a, #d79b34).
     pub fn gold_button(&mut self, hit: &Hit, r: f32) {
         self.rounded_rect(hit.x, hit.y + 1.5, hit.w, hit.h, r, rgba(0x000000, 0.35));
-        self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xF3CD7C, 1.0));
-        self.rounded_rect(hit.x + 1.5, hit.y + 1.5, hit.w - 3.0, hit.h * 0.45, (r - 1.5).max(0.0), rgba(0xFFF3C4, 0.55));
-        self.rounded_rect(hit.x + 1.5, hit.y + hit.h * 0.52, hit.w - 3.0, hit.h * 0.48 - 1.5, (r - 1.5).max(0.0), rgba(0xB77B2B, 0.35));
+        self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xD79B34, 1.0));
+        self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.55, (r - 1.2).max(0.0), rgba(0xFFE09A, 0.94));
+        self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.24, (r - 1.2).max(0.0), rgba(0xFFF6D8, 0.34));
     }
+    /// Glass button `.gb`: thin cream border, dark glass fill, light top edge. Active = gold gradient.
     pub fn glass_button(&mut self, hit: &Hit, r: f32, active: bool) {
-        self.rounded_rect(hit.x, hit.y + 1.5, hit.w, hit.h, r, rgba(0x000000, 0.28));
+        self.rounded_rect(hit.x, hit.y + 1.5, hit.w, hit.h, r, rgba(0x000000, 0.30));
         if active {
-            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xFFD98A, 0.90));
-            self.rounded_rect(hit.x + 1.4, hit.y + 1.4, hit.w - 2.8, hit.h * 0.42, (r - 1.4).max(0.0), rgba(0xFFF5CE, 0.45));
+            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xD79B34, 0.96));
+            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.55, (r - 1.2).max(0.0), rgba(0xFFE09A, 0.90));
+            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.24, (r - 1.2).max(0.0), rgba(0xFFF6D8, 0.30));
         } else {
-            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xE9B95E, 0.60));
-            self.rounded_rect(hit.x + 1.4, hit.y + 1.4, hit.w -2.8, hit.h - 2.8, (r - 1.4).max(0.0), rgba(0x2B1D11, 0.86));
-            self.rounded_rect(hit.x + 1.4, hit.y + 1.4, hit.w - 2.8, hit.h * 0.38, (r - 1.4).max(0.0), rgba(0xFFE0A0, 0.07));
+            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xFFECBE, 0.32));
+            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h - 2.4, (r - 1.2).max(0.0), rgba(0x1E1610, 0.74));
+            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.40, (r - 1.2).max(0.0), rgba(0xFFFFFF, 0.08));
         }
+    }
+    /// Rounded pill button (HTML `.pill`) with the same glass look as a `.gb` button.
+    pub fn pill(&mut self, hit: &Hit, active: bool) {
+        let r = hit.h * 0.42;
+        self.glass_button(hit, r, active);
     }
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, col: [f32; 4]) {
         let dx = x1 - x0;
