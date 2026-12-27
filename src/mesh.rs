@@ -2,7 +2,9 @@ use crate::math::{V3};
 
 /// Material ids shared with the world shader (WORLD_FS in render.rs).
 /// 0 generic, 1 terrain, 2 stone masonry, 3 roof shingle, 4 plaster, 5 wood bark, 6 rock, 7 foliage,
-/// 8 unlit additive (no fog), 9 unlit with fog (crystals, lit windows), 10 water, 11 waterfall, 12 portal.
+/// 8 unlit additive (no fog), 9 unlit with fog (lit windows), 10 water, 11 waterfall, 12 portal,
+/// 13 grass tufts (cut past the grass distance), 14 small detail (flowers, cut past the detail
+/// distance), 15 faceted crystal (fresnel rim + sun glint).
 pub const MAT_GENERIC: f32 = 0.0;
 pub const MAT_TERRAIN: f32 = 1.0;
 pub const MAT_STONE: f32 = 2.0;
@@ -16,6 +18,9 @@ pub const MAT_EMISSIVE: f32 = 9.0;
 pub const MAT_WATER: f32 = 10.0;
 pub const MAT_WATERFALL: f32 = 11.0;
 pub const MAT_PORTAL: f32 = 12.0;
+pub const MAT_GRASS: f32 = 13.0;
+pub const MAT_DETAIL: f32 = 14.0;
+pub const MAT_CRYSTAL: f32 = 15.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

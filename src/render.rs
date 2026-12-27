@@ -129,6 +129,7 @@ uniform vec3 u_fog_color;
 uniform vec2 u_fog;
 uniform vec3 u_cam_pos;
 uniform float u_time;
+uniform vec2 u_cull;
 float hash21(vec2 p) {
     return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
@@ -233,6 +234,13 @@ void main() {
     vec3 col = base.rgb;
     float alpha = base.a;
     float mat = v_mat;
+    // ---- distance culling for grass tufts (13) and small detail (14): LOD distance settings ----
+    float horiz = length(v_wpos.xz - u_cam_pos.xz);
+    if (mat > 12.5 && mat < 13.5) {
+        if (horiz > u_cull.x) discard;
+    } else if (mat > 13.5 && mat < 14.5) {
+        if (horiz > u_cull.y) discard;
+    }
     // ---- unlit materials: additive glows (8) and fogged emissive parts (9) ----
     if (mat > 7.5 && mat < 9.5) {
         if (mat < 8.5) {
@@ -281,7 +289,7 @@ void main() {
         return;
     }
     // ---- portal: additive rotating swirl with a bright ring (HTML M.portal) ----
-    if (mat > 11.5) {
+    if (mat > 11.5 && mat < 12.5) {
         vec2 p = v_attr_uv * 2.0 - 1.0;
         float r = length(p);
         float rot = u_time * 1.2;
@@ -296,6 +304,21 @@ void main() {
         gl_FragColor = vec4(c * base.rgb, clamp(al, 0.0, 1.0) * alpha);
         return;
     }
+    // ---- crystal (15): cut gem with a bright fresnel rim, sun glint and a slow inner pulse ----
+    if (mat > 14.5) {
+        vec3 V = normalize(u_cam_pos - v_wpos);
+        vec3 nc = normalize(v_norm + vec3(0.0, 0.0001, 0.0));
+        float fres = pow(1.0 - clamp(dot(nc, V), 0.0, 1.0), 2.4);
+        float spec = pow(max(dot(nc, normalize(u_sun_dir + V)), 0.0), 42.0);
+        float pulse = 0.86 + 0.14 * sin(u_time * 1.7 + v_wpos.x * 0.31 + v_wpos.z * 0.27);
+        float diff = max(dot(nc, u_sun_dir), 0.0) * 0.5 + 0.5;
+        vec3 c = col * (0.58 + 0.52 * diff) * pulse;
+        c += vec3(0.70, 0.94, 1.0) * fres * 0.62 * pulse;
+        c += u_sun_color * spec * 0.95;
+        c *= 0.88 + 0.12 * sin(v_wpos.x * 0.9 + v_wpos.y * 1.3 + v_wpos.z * 0.7);
+        gl_FragColor = vec4(mix(c, u_fog_color, fogAmt() * 0.55), alpha);
+        return;
+    }
     // ---- lit materials: hemisphere ambient, wrap sun, bounce light and texture ----
     if (dot(v_norm, v_norm) > 0.05) {
         vec3 n = normalize(v_norm);
@@ -304,8 +327,8 @@ void main() {
         float sky = 0.5 + 0.5 * n.y;
         vec3 amb = u_ambient * mix(0.70, 1.0, sky);
         vec3 bounce = vec3(0.10, 0.07, 0.03) * (1.0 - sky) * u_sun_color;
-        col *= amb + u_sun_color * (diff * 0.62 + wrap * 0.24) + bounce;
-        col = max(col, v_color.rgb * 0.34);
+        col *= amb * 0.94 + u_sun_color * (diff * 0.70 + wrap * 0.22) + bounce;
+        col = max(col, v_color.rgb * 0.30);
         // fine surface grain so terrain, stone and foliage are not flat colour
         vec2 q = v_rel.xz * 0.55 + vec2(v_rel.y * 0.31, v_rel.y * 0.17);
         float g = vnoise(q) * 0.6 + vnoise(q * 2.7 + 11.0) * 0.4;
@@ -324,7 +347,7 @@ void main() {
         tex = texWood(v_uv);
     } else if (mat > 5.5 && mat < 6.5) {
         tex = texRock(v_uv);
-    } else if (mat > 6.5 && mat < 7.5) {
+    } else if ((mat > 6.5 && mat < 7.5) || (mat > 12.5 && mat < 13.5)) {
         tex = texLeaf(v_uv);
     }
     col *= tex * 1.34;
@@ -416,12 +439,15 @@ pub struct Renderer {
     u_fog: i32,
     u_cam_pos: i32,
     u_time: i32,
+    u_cull: i32,
     u_screen: i32,
     dyn_vbo: u32,
     ui_vbo: u32,
     chunks: HashMap<(i32, i32), GpuChunk>,
     last_generation: u64,
     last_generation_known: bool,
+    last_gfx: u32,
+    last_gfx_known: bool,
     opaque: Vec<WorldVertex>,
     alpha: Vec<WorldVertex>,
     distant: Vec<WorldVertex>,
@@ -462,12 +488,15 @@ impl Renderer {
                 u_fog: glGetUniformLocation(world_prog, cstr("u_fog\0")),
                 u_cam_pos: glGetUniformLocation(world_prog, cstr("u_cam_pos\0")),
                 u_time: glGetUniformLocation(world_prog, cstr("u_time\0")),
+                u_cull: glGetUniformLocation(world_prog, cstr("u_cull\0")),
                 u_screen: glGetUniformLocation(ui_prog, cstr("u_screen\0")),
                 dyn_vbo,
                 ui_vbo,
                 chunks: HashMap::new(),
                 last_generation: 0,
                 last_generation_known: false,
+                last_gfx: 0,
+                last_gfx_known: false,
                 opaque: Vec::with_capacity(18_000),
                 alpha: Vec::with_capacity(8_000),
                 distant: Vec::with_capacity(8_000),
@@ -492,10 +521,16 @@ impl Renderer {
             self.last_generation_known = true;
             self.last_generation = g.world_generation;
         }
+        // Grass density changes the chunk mesh, so rebuild when the tuning version moves.
+        if !self.last_gfx_known || self.last_gfx != g.gfx_ver {
+            self.clear_chunks();
+            self.last_gfx_known = true;
+            self.last_gfx = g.gfx_ver;
+        }
         let focus = g.focus_point();
         let pcx = (focus.x / world::CHUNK).floor() as i32;
         let pcz = (focus.z / world::CHUNK).floor() as i32;
-        let r = g.chunk_radius().clamp(2, 6);
+        let r = g.load_radius().clamp(3, 6);
         let mut missing: Vec<(i32, i32, i32)> = Vec::new();
         for dz in -r..=r {
             for dx in -r..=r {
@@ -621,10 +656,11 @@ impl Renderer {
             glUniform3f(self.u_sun_color, pal.sun_color[0], pal.sun_color[1], pal.sun_color[2]);
             glUniform3f(self.u_ambient, pal.ambient[0], pal.ambient[1], pal.ambient[2]);
             glUniform3f(self.u_fog_color, pal.fog[0], pal.fog[1], pal.fog[2]);
-            let fm = g.fog_mul();
-            glUniform2f(self.u_fog, 150.0 * fm, 460.0 * fm);
+            let (fog_a, fog_b) = g.fog_range();
+            glUniform2f(self.u_fog, fog_a, fog_b);
             glUniform3f(self.u_cam_pos, g.cam_pos.x, g.cam_pos.y, g.cam_pos.z);
             glUniform1f(self.u_time, g.time);
+            glUniform2f(self.u_cull, g.grass_dist, g.detail_dist);
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
             glDepthMask(1);
@@ -653,7 +689,7 @@ impl Renderer {
                 glBufferData(GL_ARRAY_BUFFER, distant_verts.len() as isize * vt_size, distant_verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
                 self.set_world_attribs();
                 glDrawArrays(GL_TRIANGLES, 0, distant_verts.len() as i32);
-                glUniform2f(self.u_fog, 150.0 * fm, 460.0 * fm);
+                glUniform2f(self.u_fog, fog_a, fog_b);
             }
 
             // ---- transparent geometry: water, shadows, rings, particles, glows ----
@@ -1884,9 +1920,9 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         add_shadow(alpha, epos.x, epos.z, epos.y + 0.055, 0.52, 0.5, 0.32);
     }
 
-    // Enemies.
+    // Enemies (LOD distance setting: small foes fade out first).
     for e in &g.enemies {
-        if !e.alive || e.pos.dist_xz(g.cam_pos) > 175.0 {
+        if !e.alive || e.pos.dist_xz(g.cam_pos) > g.lod_dist + 15.0 {
             continue;
         }
         let flash = clamp(e.hurt_t / 0.24, 0.0, 1.0);
@@ -1924,7 +1960,7 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
             build_leviathan(&mut mb, c, g.time);
             add_mb(distant, mb);
         } else {
-            if c.pos.dist_xz(g.cam_pos) > 320.0 {
+            if c.pos.dist_xz(g.cam_pos) > (g.lod_dist * 1.8).max(160.0) {
                 continue;
             }
             let mut mb = MeshBuilder::new();
@@ -1940,10 +1976,11 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         }
     }
 
-    // Wild mobs.
+    // Wild mobs: the LOD distance setting stops small wildlife first, big beasts stay longer.
     for m in &g.mobs {
         let sp = m.sp();
-        if m.pos.dist_xz(g.cam_pos) > 150.0 && sp.size < 3.0 {
+        let mob_max = if sp.size < 3.0 { g.lod_dist } else { g.lod_dist * 1.7 };
+        if m.pos.dist_xz(g.cam_pos) > mob_max {
             continue;
         }
         let mut sc = m.scale;
@@ -1961,9 +1998,9 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         }
     }
 
-    // Loot pickups.
+    // Loot pickups (detail distance setting).
     for l in &g.loot {
-        if l.pos.dist_xz(g.cam_pos) > 110.0 {
+        if l.pos.dist_xz(g.cam_pos) > g.detail_dist.max(60.0) {
             continue;
         }
         let bob = (l.t * 3.0 + l.spin).sin() * 0.10;
@@ -2035,7 +2072,7 @@ pub fn debug_frame_vertices(g: &Game) -> (Vec<WorldVertex>, Vec<WorldVertex>, Ve
     let focus = g.focus_point();
     let pcx = (focus.x / world::CHUNK).floor() as i32;
     let pcz = (focus.z / world::CHUNK).floor() as i32;
-    let r = g.chunk_radius().clamp(2, 5);
+    let r = g.load_radius().clamp(3, 6);
     for dz in -r..=r {
         for dx in -r..=r {
             if dx * dx + dz * dz > r * r + 3 {

@@ -35,14 +35,21 @@ pub enum Btn {
     Attack,
     Jump,
     Dodge,
-    Skill,
-    SkillCycle,
+    /// One button per skill of the current element (index into that element's skill list).
+    SkillAt(u8),
+    /// One button per element (index into game::ELEMENTS).
+    ElemAt(u8),
     Fly,
     Sprint,
-    Element,
     Potion,
     Interact,
     View,
+    /// Open / close the deep graphics panel and step its rows (see game::GFX_ROWS).
+    GfxOpen,
+    GfxClose,
+    GfxMinus(u8),
+    GfxPlus(u8),
+    GfxPreset(u8),
     DialogueA,
     DialogueB,
     DialogueClose,
@@ -135,9 +142,34 @@ fn circle_hit(btn: Btn, cx: f32, cy: f32, r: f32) -> Hit {
     }
 }
 
-/// All touch targets. Action orbs follow the HTML #acts offsets (r, b, s):
-/// the centre sits r px from the right and b px from the bottom, the size is s px.
-pub fn game_buttons(w: f32, h: f32) -> Vec<Hit> {
+/// Skill orb centres: an arc that fans up and left from the attack orb. `i` runs 0..5.
+pub fn skill_orb(w: f32, h: f32, n: usize, i: usize) -> (f32, f32, f32) {
+    let s = ui_scale(w, h);
+    let n = n.max(1);
+    let ax = w - 48.0 * s;
+    let ay = h - 44.0 * s;
+    let radius = 150.0 * s;
+    // Angles in degrees, measured counter-clockwise from the right: 90 = straight up.
+    let a0 = if n <= 4 { 94.0f32 } else { 89.0f32 };
+    let a1 = 158.0f32;
+    let t = if n <= 1 { 0.0 } else { i as f32 / (n - 1) as f32 };
+    let deg = a0 + (a1 - a0) * t;
+    let rad = deg.to_radians();
+    (ax + rad.cos() * radius, ay - rad.sin() * radius, 24.0 * s)
+}
+
+/// Element gem centres: a rune row centred along the bottom edge. `i` runs 0..5.
+pub fn elem_gem(w: f32, h: f32, i: usize) -> (f32, f32, f32) {
+    let s = ui_scale(w, h);
+    let step = 44.0 * s;
+    let total = 5.0 * step;
+    let x0 = w * 0.5 - total * 0.5 + step * 0.5;
+    (x0 + i as f32 * step, h - 28.0 * s, 18.0 * s)
+}
+
+/// All touch targets. Action orbs sit in the lower right corner; each skill of the current
+/// element and each element gem has its own hit target.
+pub fn game_buttons(w: f32, h: f32, n_skills: usize) -> Vec<Hit> {
     let s = ui_scale(w, h);
     let top_y = 10.0 * s;
     let th = 33.0 * s;
@@ -148,19 +180,25 @@ pub fn game_buttons(w: f32, h: f32) -> Vec<Hit> {
     let pause_x = w - 10.0 * s - pause_w;
     let snd_x = pause_x - gap - snd_w;
     let time_x = snd_x - gap - time_w;
-    vec![
-        circle_hit(Btn::Attack, w - 46.0 * s, h - 40.0 * s, 42.0 * s),
-        circle_hit(Btn::Jump, w - 128.0 * s, h - 38.0 * s, 29.0 * s),
-        circle_hit(Btn::Dodge, w - 196.0 * s, h - 38.0 * s, 26.0 * s),
-        circle_hit(Btn::Skill, w - 44.0 * s, h - 136.0 * s, 35.0 * s),
-        circle_hit(Btn::SkillCycle, w - 110.0 * s, h - 182.0 * s, 25.0 * s),
-        circle_hit(Btn::Element, w - 46.0 * s, h - 218.0 * s, 25.0 * s),
+    let mut v = vec![
+        circle_hit(Btn::Attack, w - 48.0 * s, h - 44.0 * s, 46.0 * s),
+        circle_hit(Btn::Jump, w - 130.0 * s, h - 40.0 * s, 30.0 * s),
+        circle_hit(Btn::Dodge, w - 200.0 * s, h - 40.0 * s, 27.0 * s),
         pill_hit(w, h, Btn::Fly, 0),
         pill_hit(w, h, Btn::Sprint, 1),
         Hit { btn: Btn::Time, x: time_x, y: top_y, w: time_w, h: th },
         Hit { btn: Btn::Sound, x: snd_x, y: top_y, w: snd_w, h: th },
         Hit { btn: Btn::Pause, x: pause_x, y: top_y, w: pause_w, h: th },
-    ]
+    ];
+    for i in 0..n_skills.min(5) {
+        let (sx, sy, sr) = skill_orb(w, h, n_skills.min(5), i);
+        v.push(circle_hit(Btn::SkillAt(i as u8), sx, sy, sr + 2.0 * s));
+    }
+    for i in 0..5usize {
+        let (ex, ey, er) = elem_gem(w, h, i);
+        v.push(circle_hit(Btn::ElemAt(i as u8), ex, ey, er + 1.0 * s));
+    }
+    v
 }
 
 /// Gold interaction prompt: HTML #prompt sits 150 px above the bottom edge.
@@ -179,34 +217,37 @@ pub fn title_buttons(w: f32, h: f32, has_save: bool) -> Vec<Hit> {
     let s = ui_scale(w, h);
     let pw = (440.0 * s).min(w - 24.0);
     let px = (w - pw) * 0.5;
-    let mut y = (h * 0.30).max(124.0 * s);
+    let mut y = (h * 0.28).max(112.0 * s);
     let mut v = Vec::new();
     if has_save {
-        v.push(Hit { btn: Btn::Continue, x: px, y, w: pw, h: 36.0 * s });
-        y += 40.0 * s;
+        v.push(Hit { btn: Btn::Continue, x: px, y, w: pw, h: 34.0 * s });
+        y += 38.0 * s;
     }
-    let bw = 42.0 * s;
-    v.push(Hit { btn: Btn::SeedPrev, x: px, y, w: bw, h: 36.0 * s });
-    v.push(Hit { btn: Btn::SeedNext, x: px + pw - bw, y, w: bw, h: 36.0 * s });
-    v.push(Hit { btn: Btn::SeedRandom, x: px + pw - bw - 6.0 * s - 84.0 * s, y, w: 84.0 * s, h: 36.0 * s });
-    y += 40.0 * s;
+    let bw = 40.0 * s;
+    v.push(Hit { btn: Btn::SeedPrev, x: px, y, w: bw, h: 34.0 * s });
+    v.push(Hit { btn: Btn::SeedNext, x: px + pw - bw, y, w: bw, h: 34.0 * s });
+    v.push(Hit { btn: Btn::SeedRandom, x: px + pw - bw - 6.0 * s - 84.0 * s, y, w: 84.0 * s, h: 34.0 * s });
+    y += 38.0 * s;
     let half = (pw - 6.0 * s) * 0.5;
-    v.push(Hit { btn: Btn::WorldSize, x: px, y, w: half, h: 32.0 * s });
-    v.push(Hit { btn: Btn::Isles, x: px + half + 6.0 * s, y, w: half, h: 32.0 * s });
-    y += 36.0 * s;
+    v.push(Hit { btn: Btn::WorldSize, x: px, y, w: half, h: 30.0 * s });
+    v.push(Hit { btn: Btn::Isles, x: px + half + 6.0 * s, y, w: half, h: 30.0 * s });
+    y += 34.0 * s;
     // Graphics preset: LOW / MED / HIGH segments in one row (HTML #sQ).
     let gap = 4.0 * s;
     let seg = (pw - 2.0 * gap) / 3.0;
     for (i, btn) in [Btn::QualityLow, Btn::QualityMed, Btn::QualityHigh].into_iter().enumerate() {
-        v.push(Hit { btn, x: px + i as f32 * (seg + gap), y, w: seg, h: 30.0 * s });
+        v.push(Hit { btn, x: px + i as f32 * (seg + gap), y, w: seg, h: 28.0 * s });
     }
-    y += 34.0 * s;
+    y += 32.0 * s;
+    // Deep graphics panel (render / LOD / detail / grass distance, density and more).
+    v.push(Hit { btn: Btn::GfxOpen, x: px, y, w: pw, h: 28.0 * s });
+    y += 32.0 * s;
     // Pre-render time: < value > (HTML #sPre, 5 to 90 s).
     let pb = 40.0 * s;
-    v.push(Hit { btn: Btn::PrePrev, x: px, y, w: pb, h: 30.0 * s });
-    v.push(Hit { btn: Btn::PreNext, x: px + pw - pb, y, w: pb, h: 30.0 * s });
-    y += 34.0 * s;
-    v.push(Hit { btn: Btn::Create, x: px, y, w: pw, h: 42.0 * s });
+    v.push(Hit { btn: Btn::PrePrev, x: px, y, w: pb, h: 28.0 * s });
+    v.push(Hit { btn: Btn::PreNext, x: px + pw - pb, y, w: pb, h: 28.0 * s });
+    y += 32.0 * s;
+    v.push(Hit { btn: Btn::Create, x: px, y, w: pw, h: 40.0 * s });
     v
 }
 
@@ -214,18 +255,58 @@ pub fn pause_buttons(w: f32, h: f32) -> Vec<Hit> {
     let s = ui_scale(w, h);
     let pw = (370.0 * s).min(w - 28.0);
     let px = (w - pw) * 0.5;
-    let mut y = (h * 0.17).max(64.0 * s);
-    let gap = 8.0 * s;
+    let mut y = (h * 0.13).max(54.0 * s);
+    let gap = 6.0 * s;
     let mut v = Vec::new();
-    v.push(Hit { btn: Btn::Resume, x: px, y, w: pw, h: 46.0 * s });
-    y += 46.0 * s + gap;
+    v.push(Hit { btn: Btn::Resume, x: px, y, w: pw, h: 40.0 * s });
+    y += 40.0 * s + gap;
     let half = (pw - gap) * 0.5;
-    v.push(Hit { btn: Btn::Save, x: px, y, w: half, h: 40.0 * s });
-    v.push(Hit { btn: Btn::Time, x: px + half + gap, y, w: half, h: 40.0 * s });
-    y += 40.0 * s + gap;
-    v.push(Hit { btn: Btn::Sound, x: px, y, w: pw, h: 40.0 * s });
-    y += 40.0 * s + gap;
-    v.push(Hit { btn: Btn::Quit, x: px, y, w: pw, h: 40.0 * s });
+    v.push(Hit { btn: Btn::Save, x: px, y, w: half, h: 34.0 * s });
+    v.push(Hit { btn: Btn::Time, x: px + half + gap, y, w: half, h: 34.0 * s });
+    y += 34.0 * s + gap;
+    v.push(Hit { btn: Btn::Sound, x: px, y, w: pw, h: 34.0 * s });
+    y += 34.0 * s + gap;
+    v.push(Hit { btn: Btn::GfxOpen, x: px, y, w: pw, h: 34.0 * s });
+    y += 34.0 * s + gap;
+    v.push(Hit { btn: Btn::Quit, x: px, y, w: pw, h: 34.0 * s });
+    v
+}
+
+/// Deep graphics panel rectangle: (x, y, w, h). A tall card centred on the screen.
+pub fn gfx_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
+    let s = ui_scale(w, h);
+    let pw = (440.0 * s).min(w - 20.0);
+    let ph = (height_for_rows() * s + 128.0 * s).min(h - 16.0 * s);
+    ((w - pw) * 0.5, (h - ph) * 0.5, pw, ph)
+}
+fn height_for_rows() -> f32 {
+    8.0 * 28.0 + 12.0
+}
+
+/// Touch targets of the deep graphics panel: presets in the header, a minus/plus pair for every
+/// row and a DONE button at the bottom.
+pub fn gfx_buttons(w: f32, h: f32) -> Vec<Hit> {
+    let s = ui_scale(w, h);
+    let (x, y, pw, ph) = gfx_rect(w, h);
+    let mut v = Vec::new();
+    // Preset row.
+    let gap = 4.0 * s;
+    let seg = (pw - 24.0 * s - 2.0 * gap) / 3.0;
+    for (i, btn) in [Btn::GfxPreset(0), Btn::GfxPreset(1), Btn::GfxPreset(2)].into_iter().enumerate() {
+        v.push(Hit { btn, x: x + 12.0 * s + i as f32 * (seg + gap), y: y + 38.0 * s, w: seg, h: 26.0 * s });
+    }
+    // Rows.
+    let rows = crate::game::GFX_ROWS;
+    let row_h = 28.0 * s;
+    let mut ry = y + 74.0 * s;
+    for r in 0..rows {
+        let bw = 28.0 * s;
+        let bh = 22.0 * s;
+        v.push(Hit { btn: Btn::GfxMinus(r as u8), x: x + pw - 112.0 * s, y: ry + 2.0 * s, w: bw, h: bh });
+        v.push(Hit { btn: Btn::GfxPlus(r as u8), x: x + pw - 40.0 * s, y: ry + 2.0 * s, w: bw, h: bh });
+        ry += row_h;
+    }
+    v.push(Hit { btn: Btn::GfxClose, x: x + 12.0 * s, y: y + ph - 40.0 * s, w: pw - 24.0 * s, h: 30.0 * s });
     v
 }
 
@@ -393,6 +474,20 @@ impl UiBatch {
             py = ny;
         }
     }
+    /// Fantasy panel: dark varnished wood, gold double border and four corner gems.
+    pub fn fantasy_panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        self.rounded_rect(x + 1.5, y + 3.0, w, h, r, rgba(0x000000, 0.40));
+        self.rounded_rect(x, y, w, h, r, rgba(0x3A2A10, 0.97));
+        self.rounded_rect(x + 1.0, y + 1.0, w - 2.0, h - 2.0, (r - 1.0).max(0.0), rgba(0xE8C36A, 0.94));
+        self.rounded_rect(x + 2.6, y + 2.6, w - 5.2, h - 5.2, (r - 2.6).max(0.0), rgba(0x1C1611, 0.88));
+        self.rounded_rect(x + 2.6, y + 2.6, w - 5.2, h * 0.36, (r - 2.6).max(0.0), rgba(0x7A5628, 0.22));
+        self.rounded_rect(x + 2.6, y + h * 0.72, w - 5.2, (h * 0.28 - 2.6).max(0.0), (r - 2.6).max(0.0), rgba(0x000000, 0.20));
+        let k = (r * 0.24).clamp(2.0, 4.0);
+        for (cx, cy) in [(x + 2.0, y + 2.0), (x + w - 2.0, y + 2.0), (x + 2.0, y + h - 2.0), (x + w - 2.0, y + h - 2.0)] {
+            self.diamond(cx, cy, k * 1.6, k * 1.6, rgba(0x2A1D0C, 0.96));
+            self.diamond(cx, cy, k, k, rgba(0xFFE8A8, 0.96));
+        }
+    }
     pub fn rounded_rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, col: [f32; 4]) {
         if w <= 0.0 || h <= 0.0 {
             return;
@@ -427,39 +522,58 @@ impl UiBatch {
             }
         }
     }
-    /// Glass panel: 1 px cream border, dark warm glass fill, soft shadow and top highlight (HTML `.glass`).
+    /// Glass panel: now a fantasy wood-and-gold card (same signature, new look).
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        let border = rgba(0xFFECBE, 0.34);
-        let bg = rgba(0x1E1610, 0.68);
-        self.rounded_rect(x + 1.0, y + 2.5, w, h, r, rgba(0x000000, 0.32));
-        self.rounded_rect(x, y, w, h, r, border);
-        self.rounded_rect(x + 1.2, y + 1.2, w - 2.4, h - 2.4, (r - 1.2).max(0.0), bg);
-        self.rounded_rect(x + 1.2, y + 1.2, w - 2.4, (h - 2.4) * 0.42, (r - 1.2).max(0.0), rgba(0xFFFFFF, 0.07));
+        self.fantasy_panel(x, y, w, h, r);
     }
-    /// Gold primary button: HTML linear-gradient(145deg, #ffe09a, #d79b34).
+    /// Gold primary button: dark outline, bevelled gold edge, warm gradient body and a top shine.
     pub fn gold_button(&mut self, hit: &Hit, r: f32) {
-        self.rounded_rect(hit.x, hit.y + 1.5, hit.w, hit.h, r, rgba(0x000000, 0.35));
-        self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xD79B34, 1.0));
-        self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.55, (r - 1.2).max(0.0), rgba(0xFFE09A, 0.94));
-        self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.24, (r - 1.2).max(0.0), rgba(0xFFF6D8, 0.34));
+        self.rounded_rect(hit.x, hit.y + 2.0, hit.w, hit.h, r, rgba(0x000000, 0.38));
+        self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0x4A3210, 1.0));
+        self.rounded_rect(hit.x + 1.0, hit.y + 1.0, hit.w - 2.0, hit.h - 2.0, (r - 1.0).max(0.0), rgba(0xC98A2C, 1.0));
+        self.rounded_rect(hit.x + 2.0, hit.y + 2.0, hit.w - 4.0, hit.h - 4.0, (r - 2.0).max(0.0), rgba(0xF0B84E, 1.0));
+        self.rounded_rect(hit.x + 2.4, hit.y + 2.4, hit.w - 4.8, (hit.h - 4.4) * 0.52, (r - 2.0).max(0.0), rgba(0xFFE49A, 0.92));
+        self.rounded_rect(hit.x + 2.4, hit.y + 2.4, hit.w - 4.8, (hit.h - 4.4) * 0.24, (r - 2.0).max(0.0), rgba(0xFFF8E0, 0.38));
     }
-    /// Glass button `.gb`: thin cream border, dark glass fill, light top edge. Active = gold gradient.
+    /// Plaque button: dark wood fill with a gold rim; active = bright gold.
     pub fn glass_button(&mut self, hit: &Hit, r: f32, active: bool) {
-        self.rounded_rect(hit.x, hit.y + 1.5, hit.w, hit.h, r, rgba(0x000000, 0.30));
+        self.rounded_rect(hit.x, hit.y + 1.8, hit.w, hit.h, r, rgba(0x000000, 0.36));
+        self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0x3A2A10, 0.96));
+        self.rounded_rect(hit.x + 1.0, hit.y + 1.0, hit.w - 2.0, hit.h - 2.0, (r - 1.0).max(0.0), if active { rgba(0xFFE08A, 1.0) } else { rgba(0xE2BC64, 0.88) });
+        self.rounded_rect(hit.x + 2.0, hit.y + 2.0, hit.w - 4.0, hit.h - 4.0, (r - 2.0).max(0.0), if active { rgba(0xF2B44A, 1.0) } else { rgba(0x231A12, 0.82) });
         if active {
-            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xD79B34, 0.96));
-            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.55, (r - 1.2).max(0.0), rgba(0xFFE09A, 0.90));
-            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.24, (r - 1.2).max(0.0), rgba(0xFFF6D8, 0.30));
+            self.rounded_rect(hit.x + 2.4, hit.y + 2.4, hit.w - 4.8, (hit.h - 4.4) * 0.42, (r - 2.0).max(0.0), rgba(0xFFF0B8, 0.62));
         } else {
-            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xFFECBE, 0.32));
-            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h - 2.4, (r - 1.2).max(0.0), rgba(0x1E1610, 0.74));
-            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.40, (r - 1.2).max(0.0), rgba(0xFFFFFF, 0.08));
+            self.rounded_rect(hit.x + 2.4, hit.y + 2.4, hit.w - 4.8, (hit.h - 4.4) * 0.40, (r - 2.0).max(0.0), rgba(0xFFFFFF, 0.07));
         }
     }
-    /// Rounded pill button (HTML `.pill`) with the same glass look as a `.gb` button.
+    /// Gem orb: gold ring with a coloured gem core, inner shade, shine arc and optional glow.
+    pub fn gem_orb(&mut self, hit: &Hit, s: f32, col: [f32; 3], active: bool, glow: f32) {
+        let cx = hit.cx();
+        let cy = hit.cy();
+        let r = hit.r();
+        if glow > 0.0 {
+            self.circle(cx, cy, r + 8.0 * s, [col[0], col[1], col[2], 0.16 * glow], 28);
+            self.circle(cx, cy, r + 4.0 * s, [col[0], col[1], col[2], 0.26 * glow], 28);
+        }
+        self.circle(cx, cy + 3.0 * s, r + 1.6 * s, rgba(0x000000, 0.42), 30);
+        self.circle(cx, cy, r + 2.0 * s, rgba(0x3A2A10, 1.0), 30);
+        self.circle(cx, cy, r + 1.1 * s, if active { rgba(0xFFF2C0, 1.0) } else { rgba(0xE6BE62, 0.96) }, 30);
+        let inner = [col[0] * 0.42 + 0.58, col[1] * 0.42 + 0.58, col[2] * 0.42 + 0.58, 0.98];
+        let outer = [col[0] * 0.34, col[1] * 0.34, col[2] * 0.34, 0.96];
+        self.circle_radial(cx, cy, r, inner, outer, 30);
+        self.ring(cx, cy, r, (r - 1.5 * s).max(0.0), rgba(0x000000, 0.26), 30);
+        self.arc(cx, cy, r * 0.72, -2.8, -1.3, 1.5 * s, [1.0, 1.0, 1.0, 0.26], 12);
+        self.diamond(cx, cy - r - 1.4 * s, 2.6 * s, 3.4 * s, rgba(0xFFF2C0, 0.95));
+        self.diamond(cx, cy + r + 1.4 * s, 2.6 * s, 3.4 * s, rgba(0xFFF2C0, 0.95));
+    }
+    /// Rounded pill button with the plank look of a `.gb` button.
     pub fn pill(&mut self, hit: &Hit, active: bool) {
         let r = hit.h * 0.42;
         self.glass_button(hit, r, active);
+        // Two small gold studs at the ends.
+        self.diamond(hit.x + 5.0, hit.cy(), 2.4, 2.4, if active { rgba(0x4A3210, 0.9) } else { rgba(0xFFE8A8, 0.9) });
+        self.diamond(hit.x + hit.w - 5.0, hit.cy(), 2.4, 2.4, if active { rgba(0x4A3210, 0.9) } else { rgba(0xFFE8A8, 0.9) });
     }
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, col: [f32; 4]) {
         let dx = x1 - x0;

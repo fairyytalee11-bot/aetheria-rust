@@ -303,7 +303,7 @@ fn main() {
     g.update(0.016);
     // Optional "fx" argument: start a sword swing so the trail, burst and ring show in the frame.
     if args.get(7).map(|s| s.as_str()) == Some("fx") {
-        let hit = ui::game_buttons(g.w, g.h).into_iter().find(|h| h.btn == ui::Btn::Attack).unwrap();
+        let hit = ui::game_buttons(g.w, g.h, 2).into_iter().find(|h| h.btn == ui::Btn::Attack).unwrap();
         g.pointer_down(5, hit.cx(), hit.cy());
         for _ in 0..7 {
             g.update(0.016);
@@ -322,8 +322,9 @@ fn main() {
     let pal = g.sky;
     let vp = g.view_proj;
     let cam = g.cam_pos;
-    let fm = g.fog_mul();
-    let (fog0, fog1) = (150.0 * fm, 460.0 * fm);
+    let (fog0, fog1) = g.fog_range();
+    let cull_grass = g.grass_dist;
+    let cull_detail = g.detail_dist;
     let project = |p: V3| -> Option<(f32, f32, f32)> {
         let c = vp.transform(p);
         if c[3] <= 0.01 {
@@ -335,6 +336,14 @@ fn main() {
     };
     let tm = g.time;
     let shade = |pos: V3, norm: V3, c: [f32; 4], mat: f32, uv: [f32; 2]| -> [f32; 4] {
+        // Distance culling for grass (13) and detail (14): mirror the fragment shader discard.
+        let horiz = ((pos.x - cam.x).powi(2) + (pos.z - cam.z).powi(2)).sqrt();
+        if mat > 12.5 && mat < 13.5 && horiz > cull_grass {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
+        if mat > 13.5 && mat < 14.5 && horiz > cull_detail {
+            return [0.0, 0.0, 0.0, 0.0];
+        }
         // Unlit, water, waterfall and portal materials mirror the GLSL branches.
         if mat > 7.5 && mat < 9.5 {
             return c;
@@ -374,7 +383,32 @@ fn main() {
             let k = (streak * 0.6 + 0.4) * s * edge * fall;
             return [0.75 * k * c[0], 0.92 * k * c[1], 1.0 * k * c[2], edge * 0.85 * c[3]];
         }
-        if mat > 11.5 {
+        if mat > 14.5 {
+            // crystal: fresnel rim, sun glint and a slow inner pulse
+            let vv = (cam - pos).norm();
+            let nl = (norm.x * norm.x + norm.y * norm.y + norm.z * norm.z).sqrt();
+            let n = V3::new(norm.x / nl, norm.y / nl, norm.z / nl);
+            let ndv = n.dot(vv).clamp(0.0, 1.0);
+            let fres = (1.0 - ndv).max(0.0).powf(2.4);
+            let hh = (pal.sun_dir + vv).norm();
+            let spec = n.dot(hh).max(0.0).powf(42.0);
+            let pulse = 0.86 + 0.14 * (tm * 1.7 + pos.x * 0.31 + pos.z * 0.27).sin();
+            let diff = (n.x * pal.sun_dir.x + n.y * pal.sun_dir.y + n.z * pal.sun_dir.z).max(0.0) * 0.5 + 0.5;
+            let facet = 0.88 + 0.12 * (pos.x * 0.9 + pos.y * 1.3 + pos.z * 0.7).sin();
+            let dist = ((pos.x - cam.x).powi(2) + (pos.y - cam.y).powi(2) + (pos.z - cam.z).powi(2)).sqrt();
+            let mut f = ((dist - fog0) / (fog1 - fog0)).clamp(0.0, 1.0);
+            f = f * f * (3.0 - 2.0 * f);
+            let mut out = [0.0f32; 3];
+            for k in 0..3 {
+                let mut v = c[k] * (0.58 + 0.52 * diff) * pulse;
+                v += [0.70, 0.94, 1.0][k] * fres * 0.62 * pulse;
+                v += pal.sun_color[k] * spec * 0.95;
+                v *= facet;
+                out[k] = v * (1.0 - f * 0.55) + pal.fog[k] * (f * 0.55);
+            }
+            return [out[0], out[1], out[2], c[3]];
+        }
+        if mat > 11.5 && mat < 12.5 {
             let p = (uv[0] * 2.0 - 1.0, uv[1] * 2.0 - 1.0);
             let r = (p.0 * p.0 + p.1 * p.1).sqrt();
             let rot = tm * 1.2;
@@ -401,10 +435,10 @@ fn main() {
             let sky = 0.5 + 0.5 * n.y;
             let am = 0.70 + 0.30 * sky;
             for k in 0..3 {
-                let amb = pal.ambient[k] * am;
+                let amb = pal.ambient[k] * am * 0.94;
                 let bounce = [0.10, 0.07, 0.03][k] * (1.0 - sky) * pal.sun_color[k];
-                let lit = col[k] * (amb + pal.sun_color[k] * (d * 0.62 + wr * 0.24) + bounce);
-                col[k] = lit.max(c[k] * 0.34);
+                let lit = col[k] * (amb + pal.sun_color[k] * (d * 0.70 + wr * 0.22) + bounce);
+                col[k] = lit.max(c[k] * 0.30);
             }
             // grain
             let q = ((pos.x - cam.x) * 0.55 + (pos.y - cam.y) * 0.31, (pos.z - cam.z) * 0.55 + (pos.y - cam.y) * 0.17);
@@ -436,7 +470,7 @@ fn main() {
             tex_wood(u, v)
         } else if mat > 5.5 && mat < 6.5 {
             tex_rock(u, v)
-        } else if mat > 6.5 && mat < 7.5 {
+        } else if (mat > 6.5 && mat < 7.5) || (mat > 12.5 && mat < 13.5) {
             tex_leaf(u, v)
         } else {
             [1.0, 1.0, 1.0]
@@ -453,6 +487,15 @@ fn main() {
         [col[0], col[1], col[2], c[3]]
     };
     let make = |t: &[aetheria::mesh::WorldVertex]| -> Option<[WorldV; 3]> {
+        // Skip triangles that the GPU shader would discard (grass / detail distance).
+        let mv = t[0].mat;
+        let dxz = ((t[0].pos[0] - cam.x).powi(2) + (t[0].pos[2] - cam.z).powi(2)).sqrt();
+        if mv > 12.5 && mv < 13.5 && dxz > cull_grass {
+            return None;
+        }
+        if mv > 13.5 && mv < 14.5 && dxz > cull_detail {
+            return None;
+        }
         let mut out = [WorldV { x: 0.0, y: 0.0, z: 0.0, col: [0.0; 4], pos: [0.0; 3], norm: [0.0; 3], mat: 0.0, uv: [0.0; 2] }; 3];
         for k in 0..3 {
             let v = &t[k];

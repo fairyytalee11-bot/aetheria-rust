@@ -25,6 +25,80 @@ pub const QUALITY_CHUNK_RADIUS: [i32; 3] = [3, 4, 5];
 pub const QUALITY_FOG_MUL: [f32; 3] = [0.85, 1.0, 1.15];
 pub const QUALITY_MOBS: [usize; 3] = [45, 70, 90];
 pub const QUALITY_PARTICLES: [usize; 3] = [260, 340, 420];
+/// Deep graphics tuning. `render_dist` is the world draw distance in metres (chunk radius and
+/// fog end follow it), `lod_dist` is where small foes, wildlife and shadows fade out,
+/// `detail_dist` is where flowers and small clutter stop drawing, `grass_dist` is where grass
+/// tufts stop drawing and `grass_density` scales how many tufts each chunk holds.
+pub const RENDER_DIST_PRESET: [f32; 3] = [192.0, 256.0, 320.0];
+pub const RENDER_DIST_MIN: f32 = 128.0;
+pub const RENDER_DIST_MAX: f32 = 384.0;
+pub const RENDER_DIST_STEP: f32 = 64.0;
+pub const LOD_DIST_PRESET: [f32; 3] = [120.0, 160.0, 220.0];
+pub const LOD_DIST_MIN: f32 = 40.0;
+pub const LOD_DIST_MAX: f32 = 320.0;
+pub const LOD_DIST_STEP: f32 = 20.0;
+pub const DETAIL_DIST_PRESET: [f32; 3] = [40.0, 60.0, 90.0];
+pub const DETAIL_DIST_MIN: f32 = 20.0;
+pub const DETAIL_DIST_MAX: f32 = 120.0;
+pub const DETAIL_DIST_STEP: f32 = 10.0;
+pub const GRASS_DIST_PRESET: [f32; 3] = [40.0, 70.0, 100.0];
+pub const GRASS_DIST_MIN: f32 = 10.0;
+pub const GRASS_DIST_MAX: f32 = 120.0;
+pub const GRASS_DIST_STEP: f32 = 10.0;
+pub const GRASS_DENSITY_PRESET: [f32; 3] = [0.5, 0.75, 1.0];
+pub const GRASS_DENSITY_MIN: f32 = 0.1;
+pub const GRASS_DENSITY_MAX: f32 = 1.0;
+pub const GRASS_DENSITY_STEP: f32 = 0.1;
+pub const FOG_MIN: f32 = 0.5;
+pub const FOG_MAX: f32 = 1.6;
+pub const FOG_STEP: f32 = 0.1;
+pub const MOBS_MIN: f32 = 20.0;
+pub const MOBS_MAX: f32 = 120.0;
+pub const MOBS_STEP: f32 = 10.0;
+pub const PARTICLE_PCT_MIN: f32 = 20.0;
+pub const PARTICLE_PCT_MAX: f32 = 100.0;
+pub const PARTICLE_PCT_STEP: f32 = 10.0;
+pub const GFX_ROWS: usize = 8;
+pub const GFX_LABELS: [&str; GFX_ROWS] = [
+    "RENDER DISTANCE",
+    "LOD DISTANCE",
+    "DETAIL DISTANCE",
+    "GRASS DISTANCE",
+    "GRASS DENSITY",
+    "FOG / MIST",
+    "MOB LIMIT",
+    "PARTICLES",
+];
+
+/// Tuning values for a graphics preset: render, lod, detail, grass dist, grass density,
+/// fog scale, mob limit, particle percent.
+pub fn preset_tune(q: usize) -> [f32; GFX_ROWS] {
+    let q = q.min(2);
+    [
+        RENDER_DIST_PRESET[q],
+        LOD_DIST_PRESET[q],
+        DETAIL_DIST_PRESET[q],
+        GRASS_DIST_PRESET[q],
+        GRASS_DENSITY_PRESET[q],
+        QUALITY_FOG_MUL[q],
+        QUALITY_MOBS[q] as f32,
+        PARTICLE_PCT_MAX,
+    ]
+}
+
+pub fn clamp_tune(t: [f32; GFX_ROWS]) -> [f32; GFX_ROWS] {
+    let fix = |v: f32, lo: f32, hi: f32, d: f32| if v.is_finite() { v.clamp(lo, hi) } else { d };
+    [
+        fix(t[0], RENDER_DIST_MIN, RENDER_DIST_MAX, RENDER_DIST_PRESET[1]),
+        fix(t[1], LOD_DIST_MIN, LOD_DIST_MAX, LOD_DIST_PRESET[1]),
+        fix(t[2], DETAIL_DIST_MIN, DETAIL_DIST_MAX, DETAIL_DIST_PRESET[1]),
+        fix(t[3], GRASS_DIST_MIN, GRASS_DIST_MAX, GRASS_DIST_PRESET[1]),
+        fix(t[4], GRASS_DENSITY_MIN, GRASS_DENSITY_MAX, GRASS_DENSITY_PRESET[1]),
+        fix(t[5], FOG_MIN, FOG_MAX, 1.0),
+        fix(t[6], MOBS_MIN, MOBS_MAX, QUALITY_MOBS[1] as f32),
+        fix(t[7], PARTICLE_PCT_MIN, PARTICLE_PCT_MAX, PARTICLE_PCT_MAX),
+    ]
+}
 /// Title-screen pre-render time (HTML `#sPre`): 5 to 90 s in steps of 5.
 pub const PRE_MIN: i32 = 5;
 pub const PRE_MAX: i32 = 90;
@@ -431,6 +505,8 @@ pub struct SaveData {
     pub def: Vec<(f32, f32, f32, f32)>,
     /// HTML `skx`: skill cooldowns.
     pub sk_cd: [f32; SKILL_SLOTS],
+    /// Deep graphics tuning values, see `GFX_ROWS`. Stored as the extra `tune` key.
+    pub tune: [f32; GFX_ROWS],
 }
 
 /// Title-screen pre-render wait before the world starts.
@@ -474,6 +550,18 @@ pub struct Game {
     pub world_size: usize,
     pub isles: usize,
     pub quality: usize,
+    /// Deep graphics settings panel is open.
+    pub gfx_open: bool,
+    pub render_dist: f32,
+    pub lod_dist: f32,
+    pub detail_dist: f32,
+    pub grass_dist: f32,
+    pub grass_density: f32,
+    pub fog_scale: f32,
+    pub mobs_limit: f32,
+    pub particle_pct: f32,
+    /// Bumped whenever a chunk-affecting graphics setting changes.
+    pub gfx_ver: u32,
     pub pre_secs: i32,
     pub prerender: Option<Prerender>,
     pub cam_view: usize,
@@ -569,6 +657,16 @@ impl Game {
             world_size: 3,
             isles: 1,
             quality: DEFAULT_QUALITY,
+            gfx_open: false,
+            render_dist: RENDER_DIST_PRESET[DEFAULT_QUALITY],
+            lod_dist: LOD_DIST_PRESET[DEFAULT_QUALITY],
+            detail_dist: DETAIL_DIST_PRESET[DEFAULT_QUALITY],
+            grass_dist: GRASS_DIST_PRESET[DEFAULT_QUALITY],
+            grass_density: GRASS_DENSITY_PRESET[DEFAULT_QUALITY],
+            fog_scale: QUALITY_FOG_MUL[DEFAULT_QUALITY],
+            mobs_limit: QUALITY_MOBS[DEFAULT_QUALITY] as f32,
+            particle_pct: PARTICLE_PCT_MAX,
+            gfx_ver: 0,
             pre_secs: DEFAULT_PRE_SECS,
             prerender: None,
             cam_view: 0,
@@ -665,6 +763,7 @@ impl Game {
     fn install_world(&mut self, seed_input: u32) {
         self.seed_input = seed_input;
         world::set_isles(ISLES_DENSITY[self.isles.min(2)]);
+        world::set_grass_density(self.grass_density);
         world::set_world(world::seed_number(seed_input), WORLD_SIZES[self.world_size.min(3)]);
         self.world_generation = self.world_generation.wrapping_add(1);
         let site = world::site_by_name("Dawnrest").unwrap_or_else(|| self.dawn_site.clone());
@@ -742,6 +841,8 @@ impl Game {
         self.world_size = s.world_size.min(3);
         self.isles = s.isles.min(2);
         self.quality = s.quality.min(2);
+        let tune = if s.tune.iter().any(|v| *v > 0.0) { s.tune } else { preset_tune(s.quality) };
+        self.set_tune(tune);
         self.pre_secs = s.pre_secs.clamp(PRE_MIN, PRE_MAX);
         self.prerender = None;
         self.cam_view = s.view.min(3);
@@ -828,11 +929,13 @@ impl Game {
         let snd = if self.sound_on { "true" } else { "false" };
         let auto = if self.auto_save_enabled { "true" } else { "false" };
         format!(
-            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"elixir\":{},\"cyc\":{},\"skx\":{},\"skill\":{},\"el\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"view\":{},\"tod\":{:.4},\"auto\":{},\"q\":{},\"qkills\":{},\"snd\":{},\"safe\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"def\":{},\"gfx\":\"{}\",\"t\":{}}}",
+            "{{\"v\":2,\"lvl\":{},\"xp\":{},\"gold\":{},\"pots\":{},\"kills\":{},\"deaths\":{},\"hp\":{:.2},\"mp\":{:.2},\"elixir\":{},\"cyc\":{},\"skx\":{},\"skill\":{},\"el\":{},\"x\":{:.2},\"y\":{:.2},\"z\":{:.2},\"fly\":{},\"yaw\":{:.3},\"cam\":{:.3},\"pitch\":{:.3},\"view\":{},\"tod\":{:.4},\"auto\":{},\"q\":{},\"qkills\":{},\"snd\":{},\"safe\":{},\"world\":{{\"seed\":\"{}\",\"seedNum\":{},\"size\":\"{}\",\"isles\":\"{}\",\"pre\":{}}},\"def\":{},\"gfx\":\"{}\",\"tune\":[{:.0},{:.0},{:.0},{:.0},{:.2},{:.2},{:.0},{:.0}],\"t\":{}}}",
             p.lvl, p.xp, p.gold, p.pots, p.kills, p.deaths, p.hp, p.mp, p.elixir, cyc, skx_json, p.skill, p.el,
             p.pos.x, p.pos.y, p.pos.z, if p.fly { "true" } else { "false" },
             p.yaw, self.cam_yaw, self.cam_pitch, self.cam_view, self.time_of_day, auto, self.quest, self.quest_kills,
-            snd, safe_json, self.seed_input, self.seed_input, size, isles, pre, def_json, gfx, t
+            snd, safe_json, self.seed_input, self.seed_input, size, isles, pre, def_json, gfx,
+            self.render_dist, self.lod_dist, self.detail_dist, self.grass_dist, self.grass_density, self.fog_scale,
+            self.mobs_limit, self.particle_pct, t
         )
     }
 
@@ -982,6 +1085,16 @@ impl Game {
             return;
         }
         let (w, h) = (self.w, self.h);
+        // The deep graphics panel sits above every screen and takes all input while open.
+        if self.gfx_open {
+            for hit in ui::gfx_buttons(w, h) {
+                if hit.contains(x, y) {
+                    self.gfx_action(hit.btn);
+                    return;
+                }
+            }
+            return;
+        }
         match self.screen {
             Screen::Title => {
                 // The pre-render wait blocks title buttons.
@@ -1032,8 +1145,9 @@ impl Game {
                     self.toast(format!("VIEW {}", self.cam_view));
                     return;
                 }
-                // On-screen buttons.
-                let buttons = ui::game_buttons(w, h);
+                // On-screen buttons (one gem per skill of the current element).
+                let n_sk = ELEMENTS[self.player.el].skills.len();
+                let buttons = ui::game_buttons(w, h, n_sk);
                 for hit in buttons {
                     if hit.contains(x, y) {
                         match hit.btn {
@@ -1054,19 +1168,19 @@ impl Game {
                                 self.do_dodge();
                                 self.touches.push(Touch { id, role: TouchRole::Button(Btn::Dodge), lx: x, ly: y });
                             }
-                            Btn::Skill => {
-                                self.press_skill();
-                                let role = if self.charge.is_some() { TouchRole::Button(Btn::Skill) } else { TouchRole::Held };
-                                self.touches.push(Touch { id, role, lx: x, ly: y });
-                            }
-                            Btn::SkillCycle => {
+                            Btn::SkillAt(i) => {
+                                let n = ELEMENTS[self.player.el].skills.len();
+                                let i = (i as usize).min(n.saturating_sub(1));
                                 if self.charge.is_none() {
-                                    let n = ELEMENTS[self.player.el].skills.len();
-                                    self.player.skill = (self.player.skill + 1) % n;
-                                    let sk = self.selected_skill();
-                                    self.toast(format!("SKILL: {} - {} MP", sk.name, sk.mp as i32));
+                                    self.player.skill = i;
                                 }
-                                self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
+                                self.press_skill();
+                                let role = if self.charge.is_some() {
+                                    TouchRole::Button(Btn::SkillAt(i as u8))
+                                } else {
+                                    TouchRole::Held
+                                };
+                                self.touches.push(Touch { id, role, lx: x, ly: y });
                             }
                             Btn::Fly => {
                                 self.player.fly = !self.player.fly;
@@ -1096,14 +1210,22 @@ impl Game {
                                 self.toast(if self.sound_on { "SOUND ON" } else { "SOUND OFF" });
                                 self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
                             }
-                            Btn::Element => {
+                            Btn::ElemAt(i) => {
                                 self.charge = None;
-                                self.player.el = (self.player.el + 1) % ELEMENTS.len();
-                                self.player.skill = 0;
-                                let e = ELEMENTS[self.player.el];
-                                let s = e.skills[0];
-                                self.toast(format!("{} - {} ({} MP)", e.name, s.name, s.mp as i32));
+                                let i = (i as usize) % ELEMENTS.len();
+                                if self.player.el != i {
+                                    self.player.el = i;
+                                    self.player.skill = 0;
+                                    let e = ELEMENTS[i];
+                                    let s = e.skills[0];
+                                    self.toast(format!("{} - {} ({} MP)", e.name, s.name, s.mp as i32));
+                                }
                                 self.touches.push(Touch { id, role: TouchRole::Held, lx: x, ly: y });
+                            }
+                            Btn::GfxOpen => {
+                                self.gfx_open = true;
+                                self.cancel_pointers();
+                                return;
                             }
                             _ => {}
                         }
@@ -1183,7 +1305,7 @@ impl Game {
 
     pub fn pointer_up(&mut self, id: i64) {
         let was_attack = self.touches.iter().any(|t| t.id == id && t.role == TouchRole::Button(Btn::Attack));
-        let was_skill = self.touches.iter().any(|t| t.id == id && t.role == TouchRole::Button(Btn::Skill));
+        let was_skill = self.touches.iter().any(|t| t.id == id && matches!(t.role, TouchRole::Button(Btn::SkillAt(_))));
         self.touches.retain(|t| t.id != id);
         if was_attack {
             self.attack_hold = self.touches.iter().any(|t| t.role == TouchRole::Button(Btn::Attack));
@@ -1240,21 +1362,117 @@ impl Game {
     }
 
     pub fn fog_mul(&self) -> f32 {
-        QUALITY_FOG_MUL[self.quality.min(2)]
+        self.fog_scale
     }
+    /// Chunk radius for the current draw distance. Presets give 3 / 4 / 5.
     pub fn chunk_radius(&self) -> i32 {
-        QUALITY_CHUNK_RADIUS[self.quality.min(2)]
+        (self.render_dist / world::CHUNK).round().clamp(2.0, 6.0) as i32
+    }
+    /// Chunks to keep loaded (one ring more than the drawn radius, capped at 6).
+    pub fn load_radius(&self) -> i32 {
+        (self.chunk_radius() + 1).clamp(3, 6)
+    }
+    /// Fog (start, end) in metres. The end follows the draw distance and the fog scale.
+    pub fn fog_range(&self) -> (f32, f32) {
+        let end = (self.render_dist + 140.0) * self.fog_scale;
+        (end * 0.326, end)
     }
     pub fn mob_cap(&self) -> usize {
-        QUALITY_MOBS[self.quality.min(2)]
+        self.mobs_limit.round().clamp(10.0, 200.0) as usize
     }
     pub fn particle_cap(&self) -> usize {
-        QUALITY_PARTICLES[self.quality.min(2)]
+        (QUALITY_PARTICLES[self.quality.min(2)] as f32 * self.particle_pct / 100.0).round().max(10.0) as usize
     }
 
+    pub fn tune(&self) -> [f32; GFX_ROWS] {
+        [
+            self.render_dist,
+            self.lod_dist,
+            self.detail_dist,
+            self.grass_dist,
+            self.grass_density,
+            self.fog_scale,
+            self.mobs_limit,
+            self.particle_pct,
+        ]
+    }
+
+    pub fn set_tune(&mut self, t: [f32; GFX_ROWS]) {
+        let t = clamp_tune(t);
+        self.render_dist = t[0];
+        self.lod_dist = t[1];
+        self.detail_dist = t[2];
+        self.grass_dist = t[3];
+        self.grass_density = t[4];
+        self.fog_scale = t[5];
+        self.mobs_limit = t[6];
+        self.particle_pct = t[7];
+        self.gfx_ver = self.gfx_ver.wrapping_add(1);
+        world::set_grass_density(self.grass_density);
+    }
+
+    pub fn gfx_row_value(&self, row: usize) -> String {
+        match row {
+            0 => format!("{} M", self.render_dist.round() as i32),
+            1 => format!("{} M", self.lod_dist.round() as i32),
+            2 => format!("{} M", self.detail_dist.round() as i32),
+            3 => format!("{} M", self.grass_dist.round() as i32),
+            4 => format!("{}%", (self.grass_density * 100.0).round() as i32),
+            5 => format!("{}%", (self.fog_scale * 100.0).round() as i32),
+            6 => format!("{}", self.mobs_limit.round() as i32),
+            _ => format!("{}%", self.particle_pct.round() as i32),
+        }
+    }
+
+    pub fn adjust_gfx(&mut self, row: usize, dir: i32) {
+        let mut t = self.tune();
+        let (lo, hi, step) = match row {
+            0 => (RENDER_DIST_MIN, RENDER_DIST_MAX, RENDER_DIST_STEP),
+            1 => (LOD_DIST_MIN, LOD_DIST_MAX, LOD_DIST_STEP),
+            2 => (DETAIL_DIST_MIN, DETAIL_DIST_MAX, DETAIL_DIST_STEP),
+            3 => (GRASS_DIST_MIN, GRASS_DIST_MAX, GRASS_DIST_STEP),
+            4 => (GRASS_DENSITY_MIN, GRASS_DENSITY_MAX, GRASS_DENSITY_STEP),
+            5 => (FOG_MIN, FOG_MAX, FOG_STEP),
+            6 => (MOBS_MIN, MOBS_MAX, MOBS_STEP),
+            _ => (PARTICLE_PCT_MIN, PARTICLE_PCT_MAX, PARTICLE_PCT_STEP),
+        };
+        if row < GFX_ROWS {
+            let v = (t[row] / step).round() * step + dir as f32 * step;
+            t[row] = (v.round() / step).round() * step;
+            t[row] = t[row].clamp(lo, hi);
+            self.set_tune(t);
+            self.toast(format!("{}: {}", GFX_LABELS[row], self.gfx_row_value(row)));
+        }
+    }
+
+    /// Apply a graphics preset and reset the deep tuning rows to that preset.
     fn set_quality(&mut self, q: usize) {
         self.quality = q.min(2);
+        self.set_tune(preset_tune(self.quality));
+        if self.quality == 0 {
+            self.fog_scale = QUALITY_FOG_MUL[0];
+        }
         self.toast(format!("GRAPHICS: {}", QUALITY_NAMES[self.quality]));
+    }
+
+    fn gfx_action(&mut self, btn: Btn) {
+        match btn {
+            Btn::GfxOpen => {
+                self.gfx_open = true;
+                self.cancel_pointers();
+            }
+            Btn::GfxClose => self.gfx_open = false,
+            Btn::GfxMinus(r) => self.adjust_gfx(r as usize, -1),
+            Btn::GfxPlus(r) => self.adjust_gfx(r as usize, 1),
+            Btn::GfxPreset(q) => {
+                let q = (q as usize).min(2);
+                self.quality = q;
+                self.set_tune(preset_tune(q));
+                self.fog_scale = QUALITY_FOG_MUL[q];
+                self.toast(format!("GRAPHICS PRESET: {}", QUALITY_NAMES[q]));
+            }
+            _ => {}
+        }
     }
 
     fn step_pre(&mut self, dir: i32) {
@@ -1280,6 +1498,10 @@ impl Game {
             Btn::QualityLow => self.set_quality(0),
             Btn::QualityMed => self.set_quality(1),
             Btn::QualityHigh => self.set_quality(2),
+            Btn::GfxOpen => {
+                self.gfx_open = true;
+                self.cancel_pointers();
+            }
             Btn::PrePrev => self.step_pre(-1),
             Btn::PreNext => self.step_pre(1),
             Btn::SeedPrev => {
@@ -1318,6 +1540,10 @@ impl Game {
         match btn {
             Btn::Resume => self.resume(),
             Btn::Save => self.save_now(true),
+            Btn::GfxOpen => {
+                self.gfx_open = true;
+                self.cancel_pointers();
+            }
             Btn::Time => self.cycle_time(),
             Btn::Sound => {
                 self.sound_on = !self.sound_on;
@@ -2210,6 +2436,7 @@ impl Game {
         self.fov_kick = damp(self.fov_kick, 0.0, 10.0, dt);
         let gdt = if self.hitstop > 0.0 { 0.0 } else { dt };
         self.time += gdt;
+        world::set_grass_density(self.grass_density);
         // UI timers run on every screen (real time).
         self.banner_t = (self.banner_t - dt).max(0.0);
         self.flash_t = (self.flash_t - dt).max(0.0);
@@ -3504,6 +3731,7 @@ fn parse_save_v1(raw: &str) -> Option<SaveData> {
     s.world_size = 3;
     s.isles = 1;
     s.quality = DEFAULT_QUALITY;
+    s.tune = preset_tune(DEFAULT_QUALITY);
     s.pre_secs = DEFAULT_PRE_SECS;
     s.auto = true;
     s.sound_on = true;
@@ -3850,6 +4078,16 @@ fn parse_save_json(raw: &str) -> Option<SaveData> {
             Some("high") => 2,
             _ => q.num().map(|x| x.clamp(0.0, 2.0) as usize).unwrap_or(DEFAULT_QUALITY),
         };
+    }
+    s.tune = preset_tune(s.quality);
+    if let Some(JVal::Arr(a)) = v.get("tune") {
+        let mut t = s.tune;
+        for (i, item) in a.iter().take(GFX_ROWS).enumerate() {
+            if let Some(n) = item.num() {
+                t[i] = n as f32;
+            }
+        }
+        s.tune = clamp_tune(t);
     }
     if let Some(w) = v.get("world") {
         if let Some(seed) = w.get("seedNum").and_then(JVal::num) {

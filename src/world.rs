@@ -2,7 +2,7 @@
 //! plus native chunk meshes for terrain, forests, settlements and sky islands.
 
 use crate::math::{clamp, lerp, rgb, rgba, smoothstep, V3};
-use crate::mesh::{MeshBuilder, MeshData, MAT_EMISSIVE, MAT_LEAF, MAT_PLASTER, MAT_ROCK, MAT_ROOF, MAT_STONE, MAT_TERRAIN, MAT_WATERFALL, MAT_WOOD};
+use crate::mesh::{MeshBuilder, MeshData, MAT_CRYSTAL, MAT_DETAIL, MAT_EMISSIVE, MAT_GRASS, MAT_LEAF, MAT_PLASTER, MAT_ROCK, MAT_ROOF, MAT_STONE, MAT_TERRAIN, MAT_WATERFALL, MAT_WOOD};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -16,6 +16,15 @@ const CELLS: usize = 8;
 static SEED: AtomicI32 = AtomicI32::new(0);
 static WORLD_R_BITS: AtomicU32 = AtomicU32::new(0x7f800000); // +infinity
 static ISLES_BITS: AtomicU32 = AtomicU32::new(0x3f1eb852); // 0.62, medium density
+static GRASS_BITS: AtomicU32 = AtomicU32::new(0x3f400000); // 0.75, grass density
+
+/// Grass density (0.1 to 1.0) used when a chunk is built.
+pub fn set_grass_density(v: f32) {
+    GRASS_BITS.store(v.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+}
+pub fn grass_density() -> f32 {
+    f32::from_bits(GRASS_BITS.load(Ordering::Relaxed))
+}
 
 /// Terrain deformations (craters) created by skills: (x, z, radius, depth).
 static DEFORMS: std::sync::Mutex<Vec<(f32, f32, f32, f32)>> =
@@ -932,7 +941,7 @@ fn add_crystal_beacon(mb: &mut MeshBuilder, x: f32, z: f32, big: bool) {
     // stepped octagonal stone plinth
     mb.prism(V3::new(x, y - 0.1, z), rad * 1.55, rad * 1.35, 0.38, 8, stone2);
     mb.prism(V3::new(x, y + 0.26, z), rad * 1.24, rad * 1.04, 0.34, 8, stone);
-    mb.set_mat(MAT_EMISSIVE);
+    mb.set_mat(MAT_CRYSTAL);
     let base = V3::new(x, y + 0.58, z);
     crystal_shard(mb, base, rad * 0.62, hgt, 5, 0.3);
     // small side shards leaning out around the main crystal
@@ -1202,7 +1211,7 @@ fn add_bush(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, col: [f32; 4], r: f32,
 }
 
 fn add_grass_tuft(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, seed: i32) {
-    mb.set_mat(MAT_LEAF);
+    mb.set_mat(MAT_GRASS);
     let col = shade(rgba(0x6DA53E, 1.0), 0.85 + (seed % 5) as f32 * 0.07);
     for k in 0..3 {
         let a = k as f32 * 2.1 + seed as f32 * 0.7;
@@ -1313,20 +1322,41 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
                     let ox = (hash2(i as i32 * 3 + k, j as i32, 166) - 0.5) * 3.0;
                     let oz = (hash2(i as i32, j as i32 * 3 + k, 167) - 0.5) * 3.0;
                     let hh = height_at(wx + ox, wz + oz);
+                    mb.set_mat(MAT_DETAIL);
                     mb.ellipsoid(V3::new(wx + ox, hh + 0.35, wz + oz), V3::splat(0.16), 4, 2, c, 0.0);
+                    mb.set_mat(0.0);
                 }
-            } else if matches!(biome, Biome::Forest | Biome::Meadow | Biome::Blossom) && h3 > 0.73 && h3 < 0.90 && slope < 0.55 {
-                // low undergrowth: bushes and grass tufts fill out the forest floor
+            } else if matches!(biome, Biome::Forest | Biome::Meadow | Biome::Blossom) && slope < 0.55 {
+                // low undergrowth: grass tufts follow the grass density setting, bushes are rarer.
+                let gd = grass_density().clamp(0.0, 1.0);
                 let bs = (cx.wrapping_mul(73856093) ^ cz.wrapping_mul(19349663) ^ (i * 31 + j * 17) as i32);
-                if h4 > 0.55 {
-                    add_grass_tuft(&mut mb, wx, wz, h - 0.1, bs);
-                } else {
-                    let bc = match biome {
-                        Biome::Blossom => rgba(0x5E9A3E, 1.0),
-                        Biome::Meadow => rgba(0x4E8A32, 1.0),
-                        _ => rgba(0x2F7030, 1.0),
-                    };
-                    add_bush(&mut mb, wx, wz, h - 0.12, bc, 0.55 + h4 * 0.65, bs);
+                let tuft = |mb: &mut MeshBuilder, k: i32| {
+                    let ox = (hash2(i as i32 * 5 + k, j as i32, 171) - 0.5) * 5.0;
+                    let oz = (hash2(i as i32, j as i32 * 5 + k, 172) - 0.5) * 5.0;
+                    let hh = height_at(wx + ox, wz + oz);
+                    add_grass_tuft(mb, wx + ox, wz + oz, hh - 0.1, bs.wrapping_add(k * 101));
+                };
+                let lo = 0.90 - 0.17 * gd;
+                if gd > 0.05 && h3 > lo && h3 < 0.90 {
+                    if h4 > 0.42 {
+                        let n = if biome == Biome::Meadow { 4 } else { 3 };
+                        for k in 0..n {
+                            tuft(&mut mb, k);
+                        }
+                        mb.set_mat(0.0);
+                    } else {
+                        let bc = match biome {
+                            Biome::Blossom => rgba(0x5E9A3E, 1.0),
+                            Biome::Meadow => rgba(0x4E8A32, 1.0),
+                            _ => rgba(0x2F7030, 1.0),
+                        };
+                        add_bush(&mut mb, wx, wz, h - 0.12, bc, 0.55 + h4 * 0.65, bs);
+                    }
+                } else if biome == Biome::Meadow && gd > 0.05 && h3 > 0.30 && h3 < 0.30 + 0.30 * gd {
+                    // open meadow: a few scattered tufts so the plains are not bare
+                    tuft(&mut mb, 0);
+                    tuft(&mut mb, 1);
+                    mb.set_mat(0.0);
                 }
             }
         }

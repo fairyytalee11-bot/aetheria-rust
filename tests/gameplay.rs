@@ -28,7 +28,8 @@ fn btn_pos(g: &Game, btn: Btn) -> (f32, f32) {
         Screen::Title => ui::title_buttons(g.w, g.h, g.has_save),
         Screen::Paused => ui::pause_buttons(g.w, g.h),
         Screen::Playing => {
-            let mut v = ui::game_buttons(g.w, g.h);
+            let n_sk = aetheria::game::ELEMENTS[g.player.el].skills.len();
+            let mut v = ui::game_buttons(g.w, g.h, n_sk);
             v.push(ui::potion_hit(g.w, g.h));
             v.push(ui::interact_hit(g.w, g.h));
             if g.dialogue_open {
@@ -269,13 +270,13 @@ fn combat_element_skill_and_potion() {
     assert_eq!(g.quest_kills, 1, "quest kill was not counted");
     assert!(g.player.xp > 0, "kill gave no experience");
 
-    // Element cycle.
+    // Element gems: tapping another element gem switches element.
     let el0 = g.player.el;
-    tap(&mut g, Btn::Element);
+    tap(&mut g, Btn::ElemAt(((el0 + 1) % 5) as u8));
     assert_ne!(g.player.el, el0);
-    // Skill spends mana and starts a cooldown.
+    // Skill gem spends mana and starts a cooldown.
     g.player.mp = mp_max(10);
-    tap(&mut g, Btn::Skill);
+    tap(&mut g, Btn::SkillAt(0));
     assert!(g.player.mp < mp_max(10), "skill did not spend mana");
     assert!(g.player.skill_cd > 0.0);
 
@@ -307,7 +308,7 @@ fn html_skills_charge_and_super() {
     g.player.lvl = 10;
     g.player.mp = mp_max(10);
     // Fire / Inferno Meteor: hold to charge, release to spend mana and start cooldown.
-    let (x, y) = btn_pos(&g, Btn::Skill);
+    let (x, y) = btn_pos(&g, Btn::SkillAt(0));
     g.pointer_down(7, x, y);
     step(&mut g, 0.9);
     assert!(g.player.mp > mp_max(10) - 2.0, "mana must be spent on release");
@@ -315,12 +316,10 @@ fn html_skills_charge_and_super() {
     step(&mut g, 0.5);
     assert!(g.player.mp < mp_max(10) - 10.0, "charged meteor should cost more than 8 MP");
     assert!(g.player.sk_cd[0] > 0.0, "meteor cooldown did not start");
-    // Cycle to the third fire skill: Meteor Apocalypse (super, 70 MP, level 8).
-    tap(&mut g, Btn::SkillCycle);
-    tap(&mut g, Btn::SkillCycle);
+    // Pick the third fire skill gem: Meteor Apocalypse (super, 70 MP, level 8).
     g.player.mp = mp_max(10);
     let before = g.player.mp;
-    tap(&mut g, Btn::Skill);
+    tap(&mut g, Btn::SkillAt(2));
     assert!((before - g.player.mp - 70.0).abs() < 0.6, "super should cost 70 MP, spent {}", before - g.player.mp);
     assert!(g.player.sk_cd[2] > 0.0, "super cooldown did not start");
     assert!(!g.booms.is_empty(), "super queued no explosions");

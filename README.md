@@ -48,12 +48,16 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 - Dawnrest village with Elder Maren, a five-kill Gloomtusk quest and a reward.
 - Third-person movement, camera drag, sprint, jump, dodge, melee combo, flight and magic.
 - Five elements with the HTML skill registry: 16 skills, per-skill cooldowns, hold-to-charge basic skills and
-  level-8 super skills at 70 MP. Tap NEXT SKILL to cycle the skills of the current element.
+  level-8 super skills at 70 MP. Every skill of the current element has its own gem button, and each of the
+  five elements has its own gem on the bottom rune row.
 - Title world setup: world size SMALL (radius 1400), MEDIUM (2800), BIG (5600) or INFINITE, and flying-island
   density LOW, MEDIUM or HIGH. Both options are stored in the save file.
 - Title graphics preset LOW, MED or HIGH (HTML `#sQ`) sets the chunk radius, fog distance, mob cap and particle
   cap. HIGH uses the HTML values (`fogMul: 1.15`, `mobs: 90`). LOW and MED are adapted for the Rust renderer.
   The preset is stored as the extra `gfx` key in the save file.
+- Deep graphics panel (title ADVANCED GRAPHICS, pause GRAPHICS): render distance, LOD distance, detail distance,
+  grass distance, grass density, fog / mist, mob limit and particle percent. Every row has - and + buttons and
+  applies live; the values are stored as the extra `tune` array in the save file.
 - Title pre-render time (HTML `#sPre`): 5 to 90 seconds in steps of 5, default 15 s. Create and Continue show a
   "BUILDING WORLD" bar and build chunks near Dawnrest for that time before they enter the world. The value is
   stored in `world.pre`.
@@ -105,8 +109,8 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
   models, animations and effects are still rendered in a simpler procedural style. Saves made by the HTML game
   load and round-trip the extra fields, including `def` (terrain deformations) and `skx` (skill cooldowns).
 - Only touch is supported. There is no keyboard, gamepad or mouse mapping.
-- The title screen has the world size, flying-island density, graphics preset and pre-render time. The pause
-  menu has save, time of day, sound toggle and quit. There is no separate settings page.
+- The title screen has the world size, flying-island density, graphics preset, deep graphics panel and
+  pre-render time. The pause menu has save, time of day, sound toggle, graphics and quit.
 
 ## How it was checked
 

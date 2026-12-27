@@ -21,12 +21,26 @@ pub fn draw_sky(g: &Game, ui: &mut UiBatch) {
     let s = ui::ui_scale(w, h);
     let pal = &g.sky;
     let mid = h * 0.62;
-    // Vertical gradient: zenith to horizon, then soft haze down to the ground.
+    // Four-stop vertical gradient: deep zenith, upper sky, bright horizon band, ground haze.
     let top = [pal.top[0], pal.top[1], pal.top[2], 1.0];
     let hor = [pal.horizon[0], pal.horizon[1], pal.horizon[2], 1.0];
     let fog = [pal.fog[0], pal.fog[1], pal.fog[2], 1.0];
-    ui.gradient_rect(0.0, 0.0, w, mid, top, hor);
-    ui.gradient_rect(0.0, mid, w, h - mid, hor, fog);
+    let upper = [
+        lerp_sky(pal.top[0], pal.horizon[0], 0.40),
+        lerp_sky(pal.top[1], pal.horizon[1], 0.40),
+        lerp_sky(pal.top[2], pal.horizon[2], 0.40),
+        1.0,
+    ];
+    let low = [
+        lerp_sky(pal.horizon[0], pal.fog[0], 0.45),
+        lerp_sky(pal.horizon[1], pal.fog[1], 0.45),
+        lerp_sky(pal.horizon[2], pal.fog[2], 0.45),
+        1.0,
+    ];
+    ui.gradient_rect(0.0, 0.0, w, mid * 0.52, top, upper);
+    ui.gradient_rect(0.0, mid * 0.52, w, mid * 0.34, upper, hor);
+    ui.gradient_rect(0.0, mid * 0.86, w, mid * 0.14, hor, low);
+    ui.gradient_rect(0.0, mid, w, h - mid, low, fog);
 
     // Sun and moon follow the same time-of-day angle as the world light.
     let ang = (g.time_of_day.rem_euclid(1.0) - 0.25) * std::f32::consts::TAU;
@@ -34,69 +48,137 @@ pub fn draw_sky(g: &Game, ui: &mut UiBatch) {
     let sun_x = w * (0.5 + sx * 0.40);
     let sun_y = mid * (1.02 - sy.max(-0.2) * 0.86);
 
-    // Stars at night.
+    // Stars at night: size classes, colour tints, twinkle halos and a soft milky band.
     if pal.star_alpha > 0.02 {
-        for i in 0..110 {
+        for i in 0..150 {
             let fx = ((i * 73 + 19) % 997) as f32 / 997.0;
             let fy = ((i * 131 + 47) % 991) as f32 / 991.0;
             let x = fx * w;
-            let y = fy * mid * 0.88;
-            let tw = 0.62 + 0.38 * (g.time * (0.8 + (i % 7) as f32 * 0.17) + i as f32).sin().abs();
-            let sz = if i % 9 == 0 { 2.4 } else if i % 3 == 0 { 1.7 } else { 1.15 };
-            ui.rect(x, y, sz, sz, [0.88, 0.93, 1.0, pal.star_alpha * tw]);
+            let y = fy * fy * mid * 0.92;
+            let tw = 0.60 + 0.40 * (g.time * (0.8 + (i % 7) as f32 * 0.17) + i as f32).sin().abs();
+            let sz = if i % 11 == 0 { 2.5 } else if i % 4 == 0 { 1.7 } else { 1.05 };
+            let tint = if i % 5 == 0 {
+                [1.0, 0.92, 0.80]
+            } else if i % 3 == 0 {
+                [0.82, 0.90, 1.0]
+            } else {
+                [0.92, 0.95, 1.0]
+            };
+            if i % 11 == 0 {
+                ui.circle(x, y, 3.4 * s, [tint[0], tint[1], tint[2], pal.star_alpha * tw * 0.14], 8);
+            }
+            ui.rect(x, y, sz, sz, [tint[0], tint[1], tint[2], pal.star_alpha * tw]);
+        }
+        let band = pal.star_alpha * 0.55;
+        for i in 0..46 {
+            let t = i as f32 / 45.0;
+            let bx = (0.06 + t * 0.88) * w;
+            let by = mid * (0.10 + t * 0.52) + (((i * 37) % 23) as f32 - 11.0) * 0.006 * mid;
+            let r = (0.5 + ((i * 13) % 7) as f32 * 0.25) * s;
+            ui.circle(bx, by, r * 4.0, [0.55, 0.66, 1.0, 0.035 * band], 8);
+            ui.rect(bx, by, r * 0.9, r * 0.9, [0.85, 0.90, 1.0, 0.75 * band]);
         }
     }
 
-    // Wide warm bloom around the sun near the horizon.
-    if sy > -0.30 {
-        let glow = clamp(sy.max(0.0) + 0.25, 0.0, 1.0);
-        let sc = pal.sun_color;
-        let gr = 0.25 + 0.75 * pal.star_alpha.min(1.0);
-        let _ = gr;
-        for (rx, ry, a) in [(0.62f32, 0.20f32, 0.10f32), (0.42, 0.13, 0.14), (0.26, 0.085, 0.20)] {
+    // Horizon band and wide warm bloom around the sun near the skyline.
+    let glow = clamp(sy.max(0.0) + 0.25, 0.0, 1.0);
+    let sc = pal.sun_color;
+    if sy > -0.35 {
+        let warm = clamp((sy + 0.35) / 0.55, 0.0, 1.0);
+        ui.gradient_rect(
+            0.0,
+            mid * 0.72,
+            w,
+            mid * 0.28,
+            [sc[0] * 0.70 + 0.20, sc[1] * 0.50 + 0.20, sc[2] * 0.42 + 0.22, 0.0],
+            [sc[0] * 0.80 + 0.14, sc[1] * 0.58 + 0.16, sc[2] * 0.46 + 0.18, 0.34 * warm],
+        );
+        for (rx, ry, a) in [(0.70f32, 0.22f32, 0.08f32), (0.50, 0.15, 0.11), (0.34, 0.10, 0.15), (0.22, 0.07, 0.20)] {
             ui.ellipse(sun_x, sun_y, w * rx, h * ry, [sc[0] * 0.9 + 0.10, sc[1] * 0.75 + 0.14, sc[2] * 0.62 + 0.16, a * glow], 28);
         }
     }
 
-    // Soft painted cloud banks that drift slowly across the sky.
+    // Soft cloud banks in three depth layers. Clouds near the sun pick up its warm light.
     let dark_sky = pal.star_alpha > 0.35;
-    let cloud_col = if dark_sky {
-        [0.46, 0.52, 0.70]
+    let cloud_base = if dark_sky {
+        [0.40, 0.46, 0.66]
     } else {
         [lerp_sky(pal.horizon[0], 1.0, 0.55), lerp_sky(pal.horizon[1], 1.0, 0.45), lerp_sky(pal.horizon[2], 1.0, 0.42)]
     };
+    let cloud_lit = if dark_sky {
+        [0.62, 0.68, 0.86]
+    } else {
+        [lerp_sky(sc[0], 1.0, 0.35), lerp_sky(sc[1], 0.94, 0.35), lerp_sky(sc[2], 0.86, 0.35)]
+    };
     let drift = g.time * 0.0032 + g.time_of_day * 0.7;
-    for c in 0..8 {
+    let sun_k = clamp(sy + 0.35, 0.0, 1.0);
+    for c in 0..15 {
         let fi = c as f32;
-        let fx = (fi * 0.173 + 0.07 + drift * (0.6 + (c % 3) as f32 * 0.25)).rem_euclid(1.0);
-        let cx = fx * w * 1.2 - w * 0.1;
-        let cy = mid * (0.14 + (c % 4) as f32 * 0.115) + (fi * 1.7).sin() * mid * 0.02;
-        let cw = w * (0.10 + (c % 3) as f32 * 0.045);
-        let ch = h * (0.014 + (c % 2) as f32 * 0.007);
-        let a = if dark_sky { 0.09 } else { 0.19 };
-        ui.ellipse(cx, cy, cw, ch, [cloud_col[0], cloud_col[1], cloud_col[2], a], 22);
-        ui.ellipse(cx - cw * 0.38, cy + ch * 0.55, cw * 0.62, ch * 0.8, [cloud_col[0], cloud_col[1], cloud_col[2], a * 0.8], 18);
-        ui.ellipse(cx + cw * 0.42, cy + ch * 0.40, cw * 0.55, ch * 0.7, [cloud_col[0], cloud_col[1], cloud_col[2], a * 0.75], 18);
-        ui.ellipse(cx + cw * 0.10, cy - ch * 0.45, cw * 0.45, ch * 0.75, [cloud_col[0], cloud_col[1], cloud_col[2], a * 0.65], 16);
+        let layer = c % 3;
+        let lf = layer as f32;
+        let speed = 0.55 + lf * 0.30;
+        let fx = (fi * 0.137 + 0.07 + drift * speed + lf * 0.21).rem_euclid(1.0);
+        let cx = fx * w * 1.25 - w * 0.125;
+        let cy = mid * (0.12 + lf * 0.095 + ((c * 7) % 3) as f32 * 0.035) + (fi * 1.7).sin() * mid * 0.015;
+        let cw = w * (0.085 + (c % 4) as f32 * 0.028 + lf * 0.020);
+        let ch = h * (0.012 + ((c / 3) % 2) as f32 * 0.006 + lf * 0.003);
+        let a = if dark_sky { 0.10 + lf * 0.02 } else { 0.16 + lf * 0.035 };
+        let near = (1.0 - ((cx - sun_x).abs() / (w * 0.45)).min(1.0)) * sun_k;
+        let cc = [
+            lerp_sky(cloud_base[0], cloud_lit[0], near * 0.75),
+            lerp_sky(cloud_base[1], cloud_lit[1], near * 0.75),
+            lerp_sky(cloud_base[2], cloud_lit[2], near * 0.75),
+        ];
+        ui.ellipse(cx + cw * 0.06, cy + ch * 0.55, cw * 0.94, ch * 0.72, [cc[0] * 0.86, cc[1] * 0.86, cc[2] * 0.90, a * 0.55], 20);
+        ui.ellipse(cx, cy, cw, ch, [cc[0], cc[1], cc[2], a], 22);
+        ui.ellipse(cx - cw * 0.40, cy + ch * 0.45, cw * 0.60, ch * 0.78, [cc[0], cc[1], cc[2], a * 0.82], 18);
+        ui.ellipse(cx + cw * 0.44, cy + ch * 0.32, cw * 0.52, ch * 0.66, [cc[0], cc[1], cc[2], a * 0.76], 18);
+        ui.ellipse(cx + cw * 0.08, cy - ch * 0.48, cw * 0.46, ch * 0.72, [cc[0] * 1.05, cc[1] * 1.03, cc[2], a * 0.70], 16);
     }
 
-    if sy > -0.10 {
+    // Sun rays: long soft wedges that turn slowly; strongest when the sun is low.
+    if sy > -0.18 {
+        let lowk = clamp(1.0 - sy.abs() / 0.55, 0.0, 1.0);
+        let rk = (0.35 + 0.65 * lowk) * clamp(sy + 0.18, 0.0, 1.0);
+        if rk > 0.03 {
+            let rc = [sc[0] * 0.95 + 0.08, sc[1] * 0.78 + 0.10, sc[2] * 0.60 + 0.12];
+            for k in 0..9 {
+                let fi = k as f32;
+                let a0 = fi * 0.70 + g.time * 0.035 + (fi * 1.9).sin() * 0.18;
+                let wd = 0.060 + 0.040 * (fi * 2.3).sin().abs();
+                let len = w * (0.34 + 0.16 * (fi * 1.3).cos().abs());
+                let (c0, s0) = (a0 - wd).sin_cos();
+                let (c1, s1) = (a0 + wd).sin_cos();
+                let p1 = [sun_x + c0 * len, sun_y + s0 * len * 0.62];
+                let p2 = [sun_x + c1 * len, sun_y + s1 * len * 0.62];
+                ui.tri([sun_x, sun_y], p1, p2, [rc[0], rc[1], rc[2], 0.075 * rk]);
+            }
+        }
+    }
+
+    if sy > -0.12 {
         let x = sun_x;
         let y = sun_y;
         let r = (15.0 + 9.0 * (1.0 - sy.max(0.0))) * s;
-        let sc = pal.sun_color;
-        ui.circle(x, y, r * 4.2, [sc[0], sc[1] * 0.85, sc[2] * 0.62, 0.07], 28);
-        ui.circle(x, y, r * 2.6, [sc[0], sc[1] * 0.85, sc[2] * 0.62, 0.12], 24);
-        ui.circle(x, y, r * 1.7, [sc[0], sc[1] * 0.88, sc[2] * 0.66, 0.18], 22);
-        ui.circle(x, y, r, [1.0, 0.94, 0.78, 0.96], 24);
+        let halo = clamp(sy + 0.30, 0.0, 1.0);
+        for (m, a) in [(6.5f32, 0.05f32), (4.2, 0.07), (2.6, 0.11), (1.75, 0.18)] {
+            ui.circle(x, y, r * m, [sc[0], sc[1] * 0.85, sc[2] * 0.64, a * halo], 26);
+        }
+        ui.circle(x, y, r * 1.06, [1.0, 0.90, 0.68, 0.55], 26);
+        ui.circle(x, y, r, [1.0, 0.95, 0.80, 0.97], 26);
+        ui.circle(x - r * 0.18, y - r * 0.18, r * 0.62, [1.0, 0.99, 0.92, 0.90], 22);
     }
     if sy < 0.10 {
         let x = w * (0.5 - sx * 0.34);
         let y = mid * (1.02 + sy * 0.86);
         let r = 13.0 * s;
-        ui.circle(x, y, r * 2.2, [0.70, 0.80, 1.0, 0.08], 20);
-        ui.circle(x, y, r, [0.90, 0.94, 1.0, 0.92], 24);
+        ui.circle(x, y, r * 3.0, [0.62, 0.74, 1.0, 0.06], 22);
+        ui.circle(x, y, r * 1.9, [0.70, 0.80, 1.0, 0.10], 22);
+        ui.circle(x, y, r, [0.92, 0.95, 1.0, 0.95], 26);
         ui.circle(x + r * 0.38, y - r * 0.22, r * 0.84, [pal.top[0] * 0.7 + 0.04, pal.top[1] * 0.7 + 0.05, pal.top[2] * 0.7 + 0.10, 1.0], 20);
+        for (dx, dy, cr) in [(-0.30f32, -0.28f32, 0.20f32), (0.12, 0.34, 0.15), (-0.44, 0.20, 0.10), (0.44, -0.42, 0.09)] {
+            ui.circle(x + dx * r, y + dy * r, cr * r, [0.80, 0.84, 0.94, 0.55], 10);
+        }
     }
 }
 
@@ -113,6 +195,59 @@ pub fn draw_ui(g: &Game, ui: &mut UiBatch) {
                 draw_pause(g, ui);
             }
         }
+    }
+    if g.gfx_open {
+        draw_gfx_panel(g, ui);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deep graphics panel
+// ---------------------------------------------------------------------------
+
+fn draw_gfx_panel(g: &Game, ui: &mut UiBatch) {
+    let (w, h) = (g.w, g.h);
+    let s = ui::ui_scale(w, h);
+    ui.rect(0.0, 0.0, w, h, rgba(0x0C0804, 0.74));
+    let (x, y, pw, ph) = ui::gfx_rect(w, h);
+    ui.panel(x, y, pw, ph, 18.0 * s);
+    ui.text_centered_shadow(x + pw * 0.5, y + 10.0 * s, 15.0 * s, [1.0, 0.90, 0.66, 1.0], "GRAPHICS", true);
+    ui.text_centered(x + pw * 0.5, y + 27.0 * s, 6.6 * s, MUTED, "PRESET AND FINE TUNING - CHANGES APPLY LIVE");
+    for hit in ui::gfx_buttons(w, h) {
+        match hit.btn {
+            Btn::GfxPreset(q) => {
+                let qi = (q as usize).min(2);
+                let on = g.quality.min(2) == qi;
+                ui.glass_button(&hit, 9.0 * s, on);
+                let col = if on { DARK } else { TX };
+                ui.text_centered(hit.cx(), hit.cy() - 4.4 * s, 8.6 * s, col, game::QUALITY_NAMES[qi]);
+            }
+            Btn::GfxMinus(_) | Btn::GfxPlus(_) => {
+                ui.glass_button(&hit, 7.0 * s, false);
+                let cx = hit.cx();
+                let cy = hit.cy();
+                ui.line(cx - 4.5 * s, cy, cx + 4.5 * s, cy, 2.2 * s, TX);
+                if matches!(hit.btn, Btn::GfxPlus(_)) {
+                    ui.line(cx, cy - 4.5 * s, cx, cy + 4.5 * s, 2.2 * s, TX);
+                }
+            }
+            Btn::GfxClose => {
+                ui.gold_button(&hit, 10.0 * s);
+                ui.text_centered_shadow(hit.cx(), hit.cy() - 5.2 * s, 10.5 * s, DARK, "DONE", true);
+            }
+            _ => {}
+        }
+    }
+    let row_h = 28.0 * s;
+    let mut ry = y + 74.0 * s;
+    for r in 0..game::GFX_ROWS {
+        if r % 2 == 1 {
+            ui.rounded_rect(x + 12.0 * s, ry, pw - 24.0 * s, row_h - 2.0 * s, 6.0 * s, rgba(0xFFFFFF, 0.035));
+        }
+        ui.text(x + 18.0 * s, ry + 9.0 * s, 8.0 * s, TX, game::GFX_LABELS[r]);
+        let val = g.gfx_row_value(r);
+        ui.text_centered(x + pw - 62.0 * s, ry + 9.0 * s, 8.6 * s, GOLD, &val);
+        ry += row_h;
     }
 }
 
@@ -147,9 +282,13 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
     ui.gradient_rect(0.0, h * 0.62, w, h * 0.38, rgba(0x120C06, 0.0), rgba(0x120C06, 0.70));
 
     // Logo.
-    let tsize = (52.0 * s).min(w * 0.09).min(h * 0.155);
-    let ty = (h * 0.05).max(10.0 * s);
+    let tsize = (46.0 * s).min(w * 0.085).min(h * 0.14);
+    let ty = (h * 0.045).max(8.0 * s);
     let cx = w * 0.5;
+    // heraldic crest glow behind the logo
+    ui.diamond(cx, ty + tsize * 0.55, tsize * 2.10, tsize * 0.66, rgba(0xFFD67A, 0.10));
+    ui.diamond(cx, ty + tsize * 0.55, tsize * 1.20, tsize * 0.40, rgba(0xFFD67A, 0.08));
+    ui.diamond(cx, ty + tsize * 0.55, tsize * 0.34, tsize * 0.34, rgba(0xFFE6A8, 0.16));
     // faint glow layers
     for (dx, dy, a) in [(0.0, 2.5 * s, 0.20), (-1.5 * s, 0.0, 0.10), (1.5 * s, 0.0, 0.10)] {
         let col = [1.0, 0.72, 0.30, a];
@@ -159,11 +298,11 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
     }
     ui.text_centered_shadow(cx, ty, tsize, [1.0, 0.92, 0.70, 1.0], "AETHERIA", true);
     // Thin accent strokes.
-    let after = ty + tsize + 7.0 * s;
+    let after = ty + tsize + 6.0 * s;
     ui.rect(cx - 86.0 * s, after, 58.0 * s, 1.5, rgba(0xF0C86E, 0.7));
     ui.rect(cx + 28.0 * s, after, 58.0 * s, 1.5, rgba(0xF0C86E, 0.7));
     ui.diamond(cx, after + 0.75, 5.0 * s, 5.0 * s, GOLD);
-    ui.text_centered(cx, after + 12.0 * s, 9.0 * s, white_a(0.88), "AN OPEN-WORLD ACTION ADVENTURE");
+    ui.text_centered(cx, after + 9.0 * s, 8.2 * s, white_a(0.88), "AN OPEN-WORLD ACTION ADVENTURE");
 
     // Menu panel.
     let hits = ui::title_buttons(w, h, g.has_save);
@@ -220,6 +359,10 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
                 ui.glass_button(hit, r, on);
                 let col = if on { DARK } else { TX };
                 ui.text_centered(hit.cx(), hit.cy() - 4.6 * s, 9.0 * s, col, game::QUALITY_NAMES[qi]);
+            }
+            Btn::GfxOpen => {
+                ui.glass_button(hit, 9.0 * s, g.gfx_open);
+                ui.text_centered(hit.cx(), hit.cy() - 4.2 * s, 8.2 * s, GOLD, "ADVANCED GRAPHICS  >");
             }
             Btn::PrePrev => {
                 ui.glass_button(hit, r, false);
@@ -287,9 +430,9 @@ fn draw_pause(g: &Game, ui: &mut UiBatch) {
     ui.panel(px, 8.0 * s, pw, h - 16.0 * s, 18.0 * s);
     let hits = ui::pause_buttons(w, h);
     let top = hits.first().map(|x| x.y).unwrap_or(70.0 * s);
-    ui.text_centered_shadow(w * 0.5, top - 40.0 * s, 22.0 * s, [1.0, 0.89, 0.63, 1.0], "PAUSED", true);
+    ui.text_centered_shadow(w * 0.5, top - 38.0 * s, 20.0 * s, [1.0, 0.89, 0.63, 1.0], "PAUSED", true);
     let sub = format!("LEVEL {}  -  {} KILLS  -  {} GOLD", g.player.lvl, g.player.kills, g.player.gold);
-    ui.text_centered(w * 0.5, top - 16.0 * s, 8.4 * s, MUTED, &sub);
+    ui.text_centered(w * 0.5, top - 16.0 * s, 7.8 * s, MUTED, &sub);
 
     for hit in &hits {
         let r = 11.0 * s;
@@ -312,6 +455,10 @@ fn draw_pause(g: &Game, ui: &mut UiBatch) {
                 let label = if g.sound_on { "SOUND: ON" } else { "SOUND: OFF" };
                 ui.text_centered(hit.cx(), hit.cy() - 5.0 * s, 10.0 * s, TX, label);
             }
+            Btn::GfxOpen => {
+                ui.glass_button(hit, r, g.gfx_open);
+                ui.text_centered(hit.cx(), hit.cy() - 5.0 * s, 10.0 * s, GOLD, "GRAPHICS");
+            }
             Btn::Quit => {
                 ui.glass_button(hit, r, false);
                 ui.text_centered(hit.cx(), hit.cy() - 5.0 * s, 10.0 * s, TX, "SAVE AND QUIT TO TITLE");
@@ -321,10 +468,10 @@ fn draw_pause(g: &Game, ui: &mut UiBatch) {
     }
     let last_bottom = hits.last().map(|x| x.y + x.h).unwrap_or(190.0 * s);
     let help_x = px + 16.0 * s;
-    let help_y = last_bottom + 16.0 * s;
-    ui.text(help_x, help_y, 8.2 * s, AUGHT, "HOW TO PLAY");
-    let help = "MOVE: LEFT JOYSTICK.  LOOK: DRAG THE SCENE.\nATTACK: TAP OR HOLD FOR A FOUR-HIT COMBO.\nJUMP: ALSO RISES WHILE FLYING.\nDODGE: QUICK DASH WITH BRIEF PROTECTION.\nSKILL: TAP TO CAST THE SELECTED SKILL. HOLD TO CHARGE METEOR, BOULDER, GLACIER ORB AND THUNDER SPHERE, THEN RELEASE.\nNEXT SKILL: TAP TO CYCLE THE SKILLS OF YOUR ELEMENT.\nEACH SKILL HAS ITS OWN COOLDOWN. SUPER SKILLS UNLOCK AT LEVEL 8 AND COST 70 MP.\nFLY: TOGGLE FLIGHT. LOOK UP OR DOWN TO CLIMB OR DIVE.\nSPRINT: TOGGLE FAST MOVEMENT.\nELEMENT: TAP TO SWITCH FIRE, EARTH, FROST, STORM AND STRENGTH.\nPOTION: TAP THE POTION CHIP IN THE TOP-LEFT PANEL.\nWAYSTONES: STAND NEAR A BEACON AND TAP THE PROMPT TO REST AND SAVE.\nELDER MAREN: TALK AT DAWNREST FOR THE QUEST.";
-    let bottom = ui.wrapped(help_x, help_y + 12.0 * s, 7.9 * s, white_a(0.84), help, pw - 32.0 * s, 11.0 * s);
+    let help_y = last_bottom + 10.0 * s;
+    ui.text(help_x, help_y, 7.8 * s, AUGHT, "HOW TO PLAY");
+    let help = "MOVE: LEFT JOYSTICK.  LOOK: DRAG THE SCENE.\nATTACK: TAP OR HOLD FOR A FOUR-HIT COMBO.\nJUMP: ALSO RISES WHILE FLYING.  DODGE: QUICK DASH WITH BRIEF PROTECTION.\nSKILLS: EACH SKILL HAS ITS OWN GEM BUTTON AROUND THE ATTACK ORB. TAP TO CAST. HOLD METEOR, BOULDER, GLACIER ORB, THUNDER SPHERE OR DOOM TO CHARGE, THEN RELEASE.\nELEMENTS: TAP AN ELEMENT GEM AT THE BOTTOM CENTRE FOR FIRE, EARTH, FROST, STORM OR STRENGTH.\nEACH SKILL HAS ITS OWN COOLDOWN. SUPER SKILLS UNLOCK AT LEVEL 8 AND COST 70 MP.\nFLY AND SPRINT: TOGGLE ON THE LEFT.  VIEW: SWITCH THE CAMERA.  POTION: TOP-LEFT CHIP.\nGRAPHICS: SET RENDER, LOD, DETAIL AND GRASS DISTANCE, GRASS DENSITY, FOG, MOB LIMIT AND PARTICLES.\nWAYSTONES: STAND NEAR A BEACON AND TAP THE PROMPT TO REST.  ELDER MAREN: TALK AT DAWNREST.";
+    let bottom = ui.wrapped(help_x, help_y + 10.0 * s, 6.6 * s, white_a(0.84), help, pw - 32.0 * s, 8.4 * s);
     if bottom < h - 16.0 * s {
         ui.text_centered(w * 0.5, h - 22.0 * s, 7.2 * s, white_a(0.45), "GAME PAUSED");
     }
@@ -389,8 +536,8 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
     let kw = ui::text_width_ui(&kt, 8.4 * s);
     ui.text(sx0 + spw - 11.0 * s - kw, row_y + 0.6 * s, 8.4 * s, MUTED, &kt);
 
-    // ---- top-right controls (HTML #ctrls .gb): TIME, SOUND, MENU ----
-    for hit in ui::game_buttons(w, h) {
+    // ---- top-right controls: TIME, SOUND, MENU ----
+    for hit in ui::game_buttons(w, h, 0) {
         match hit.btn {
             Btn::Time => {
                 ui.glass_button(&hit, 12.0 * s, false);
@@ -456,9 +603,12 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         ui.text_centered(tx + tw * 0.5, ty + 23.4 * s, 7.2 * s, [1.0, 1.0, 1.0, 0.95], &format!("{:.0}/{:.0}", e.hp.ceil(), e.max_hp));
     }
 
-    // ---- action orbs and pills (HTML #acts / #acts2) ----
+    // ---- action orbs, skill gem arc and element runes (fantasy gem UI) ----
     let elem = game::ELEMENTS[p.el];
-    for hit in ui::game_buttons(w, h) {
+    let n_skills = elem.skills.len();
+    let tau = std::f32::consts::TAU;
+    let half_pi = std::f32::consts::FRAC_PI_2;
+    for hit in ui::game_buttons(w, h, n_skills) {
         let r = hit.r();
         let cx = hit.cx();
         let cy = hit.cy();
@@ -466,89 +616,93 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
             Btn::Pause | Btn::Time | Btn::Sound => {}
             Btn::Attack => {
                 let hold = g.is_button_held(Btn::Attack);
-                let (inner, outer) = if hold {
-                    (rgba(0xFFF0B0, 0.96), rgba(0xC97A1E, 0.94))
-                } else {
-                    (rgba(0xFFD486, 0.90), rgba(0x9A4A12, 0.90))
-                };
-                ab_orb(ui, &hit, s, inner, outer, [1.0, 0.62, 0.22, if hold { 0.42 } else { 0.20 }]);
-                // crossed blades
-                let oy = -3.0 * s;
-                ui.line(cx - 12.0 * s, cy - 15.0 * s + oy, cx + 12.0 * s, cy + 3.0 * s + oy, 2.6 * s, [1.0, 0.98, 0.88, 0.95]);
-                ui.line(cx + 12.0 * s, cy - 15.0 * s + oy, cx - 12.0 * s, cy + 3.0 * s + oy, 2.6 * s, [1.0, 0.98, 0.88, 0.95]);
-                ui.line(cx - 12.0 * s, cy - 4.0 * s + oy, cx - 16.0 * s, cy + 1.0 * s + oy, 2.6 * s, [0.35, 0.22, 0.12, 0.95]);
-                ui.line(cx + 12.0 * s, cy - 4.0 * s + oy, cx + 16.0 * s, cy + 1.0 * s + oy, 2.6 * s, [0.35, 0.22, 0.12, 0.95]);
-                ui.text_centered_shadow(cx, cy + 14.0 * s, 8.8 * s, [1.0, 0.98, 0.90, 1.0], "ATTACK", true);
+                let col = if hold { [1.0, 0.84, 0.46] } else { [1.0, 0.64, 0.26] };
+                ui.gem_orb(&hit, s, col, hold, if hold { 1.7 } else { 0.9 });
+                // crossed blades with dark hilts and bright steel
+                let oy = -4.0 * s;
+                for sxg in [-1.0f32, 1.0] {
+                    ui.line(cx + sxg * 13.0 * s, cy - 17.0 * s + oy, cx - sxg * 13.0 * s, cy + 3.0 * s + oy, 4.0 * s, [0.28, 0.16, 0.07, 0.96]);
+                    ui.line(cx + sxg * 13.0 * s, cy - 17.0 * s + oy, cx - sxg * 13.0 * s, cy + 3.0 * s + oy, 2.2 * s, [1.0, 0.98, 0.90, 0.98]);
+                    ui.line(cx + sxg * 11.5 * s, cy - 14.5 * s + oy, cx + sxg * 16.5 * s, cy - 8.5 * s + oy, 3.2 * s, [0.42, 0.26, 0.12, 0.96]);
+                }
+                ui.text_centered_shadow(cx, cy + 18.5 * s, 8.6 * s, [1.0, 0.98, 0.90, 1.0], "ATTACK", true);
             }
             Btn::Jump => {
                 let hold = g.is_button_held(Btn::Jump);
-                if hold {
-                    ab_orb(ui, &hit, s, rgba(0xFFECB0, 0.90), rgba(0xC98A2C, 0.90), [1.0, 0.72, 0.30, 0.30]);
-                } else {
-                    ab_orb(ui, &hit, s, rgba(0xFFF4D2, 0.30), rgba(0x241C14, 0.72), [0.0, 0.0, 0.0, 0.0]);
-                }
+                ui.gem_orb(&hit, s, if hold { [1.0, 0.86, 0.48] } else { [0.90, 0.84, 0.68] }, hold, if hold { 1.5 } else { 0.35 });
                 let fg = if hold { DARK } else { TX };
-                ui.text_centered(cx, cy - 10.0 * s, 8.6 * s, fg, "JUMP");
-                ui.text_centered(cx, cy + 2.0 * s, 6.4 * s, if hold { DARK } else if p.fly { GOLD } else { MUTED }, if p.fly { "RISE" } else { "HOP" });
+                let iy = cy - 5.0 * s;
+                ui.line(cx - 7.5 * s, iy + 4.0 * s, cx, iy - 4.0 * s, 2.8 * s, fg);
+                ui.line(cx + 7.5 * s, iy + 4.0 * s, cx, iy - 4.0 * s, 2.8 * s, fg);
+                ui.line(cx - 7.5 * s, iy + 10.5 * s, cx, iy + 2.5 * s, 2.0 * s, [fg[0], fg[1], fg[2], 0.55 * fg[3]]);
+                ui.line(cx + 7.5 * s, iy + 10.5 * s, cx, iy + 2.5 * s, 2.0 * s, [fg[0], fg[1], fg[2], 0.55 * fg[3]]);
+                ui.text_centered(cx, cy + 11.0 * s, 6.4 * s, if hold { DARK } else if p.fly { GOLD } else { TX }, if p.fly { "RISE" } else { "JUMP" });
             }
             Btn::Dodge => {
-                ab_orb(ui, &hit, s, rgba(0xFFF4D2, 0.30), rgba(0x241C14, 0.72), [0.70, 0.92, 1.0, 0.16]);
-                ui.text_centered(cx, cy - 11.0 * s, 8.0 * s, TX, "DODGE");
+                ui.gem_orb(&hit, s, [0.58, 0.84, 1.0], false, 0.35);
+                let iy = cy - 4.0 * s;
+                for k in 0..2 {
+                    let ox = (k as f32 - 0.5) * 9.0 * s;
+                    ui.line(cx + ox + 4.0 * s, iy - 5.0 * s, cx + ox - 3.0 * s, iy, 2.6 * s, TX);
+                    ui.line(cx + ox + 4.0 * s, iy + 5.0 * s, cx + ox - 3.0 * s, iy, 2.6 * s, TX);
+                }
                 if p.dodge_cd > 0.0 {
                     let frac = (p.dodge_cd / 0.85).clamp(0.0, 1.0);
-                    ui.arc(cx, cy, r - 2.5 * s, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (1.0 - frac), 2.5 * s, rgba(0x9FDFFF, 0.85), 28);
-                    ui.text_centered(cx, cy + 2.0 * s, 7.4 * s, MUTED, "WAIT");
+                    ui.arc(cx, cy, r - 1.0 * s, -half_pi, -half_pi + tau * (1.0 - frac), 2.8 * s, rgba(0x9FDFFF, 0.9), 28);
+                    ui.text_centered(cx, cy + 10.5 * s, 6.2 * s, TX, &format!("{:.1}", p.dodge_cd));
                 } else {
-                    ui.text_centered(cx, cy + 2.0 * s, 6.2 * s, MUTED, "DASH");
+                    ui.text_centered(cx, cy + 10.5 * s, 6.4 * s, TX, "DASH");
                 }
             }
-            Btn::Skill => {
-                let sk = g.selected_skill();
-                let slot = g.selected_slot();
+            Btn::SkillAt(i) => {
+                let si = i as usize;
+                if si >= n_skills {
+                    continue;
+                }
+                let sk = elem.skills[si];
+                let slot = game::SKILL_OFF[p.el] + si;
                 let cd = p.sk_cd[slot];
                 let cd_max = p.sk_cd_max[slot];
                 let locked = sk.super_skill && p.lvl < 8;
                 let can = p.mp >= sk.mp && cd <= 0.0 && !locked;
-                let alpha = if can { 1.0 } else { 0.55 };
                 let c = elem.color;
-                let charging = g.charge.filter(|(e, _, _)| *e == p.el);
-                let inner = [c[0] * 0.45 + 0.55, c[1] * 0.45 + 0.55, c[2] * 0.45 + 0.55, 0.92 * alpha];
-                let outer = [c[0] * 0.42, c[1] * 0.42, c[2] * 0.42, 0.88 * alpha];
-                ab_orb(ui, &hit, s, inner, outer, [c[0], c[1], c[2], if can { 0.34 } else { 0.12 }]);
-                if sk.super_skill {
-                    ui.circle(cx, cy, r - 3.0 * s, rgba(0x3A2210, 0.55), 26);
+                let charging = g.charge.filter(|(e, s2, _)| *e == p.el && *s2 == si);
+                ui.gem_orb(&hit, s, c, can, if can { 1.0 } else { 0.42 });
+                if !can {
+                    ui.circle(cx, cy, r, rgba(0x120C06, 0.44), 26);
                 }
-                let tiny = if locked { "LOCKED".to_string() } else { format!("{} MP", sk.mp as i32) };
-                let bottom = if locked { "LV 8" } else if sk.super_skill { "SUPER" } else if sk.charge { "HOLD" } else { "SKILL" };
-                ui.text_centered(cx, cy - 16.0 * s, 5.8 * s, [c[0] * 0.65 + 0.35, c[1] * 0.65 + 0.35, c[2] * 0.65 + 0.35, alpha], sk.name);
-                ui.text_centered_shadow(cx, cy - 4.0 * s, 9.0 * s, if sk.super_skill { [1.0, 0.92, 0.66, 1.0] } else { white_a(alpha) }, bottom, true);
-                ui.text_centered(cx, cy + 8.0 * s, 6.4 * s, MUTED, &tiny);
+                skill_icon(ui, cx, cy - 4.0 * s, s, sk.id, if locked { [1.0, 0.86, 0.6] } else { [1.0, 0.98, 0.92] }, if can { 0.98 } else { 0.66 });
+                if locked {
+                    ui.text_centered_shadow(cx, cy + 11.0 * s, 6.0 * s, GOLD, "LV 8", true);
+                } else {
+                    ui.text_centered_shadow(cx, cy + 11.0 * s, 6.2 * s, [1.0, 1.0, 1.0, 0.95], &format!("{} MP", sk.mp as i32), false);
+                }
                 if let Some((_, _, t)) = charging {
                     let frac = (t / 1.15).clamp(0.0, 1.0);
-                    ui.arc(cx, cy, r - 1.0 * s, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac, 3.2 * s, [1.0, 0.95, 0.72, 0.95], 30);
-                    ui.text_centered(cx, cy + 18.5 * s, 6.0 * s, GOLD, "RELEASE");
+                    ui.arc(cx, cy, r + 2.5 * s, -half_pi, -half_pi + tau * frac, 3.2 * s, [1.0, 0.95, 0.72, 0.95], 30);
+                    ui.text_centered_shadow(cx, cy - r - 13.0 * s, 6.4 * s, GOLD, "RELEASE", true);
                 } else if cd > 0.0 {
                     let frac = (cd / cd_max.max(0.1)).clamp(0.0, 1.0);
-                    ui.arc(cx, cy, r - 2.2 * s, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac, 3.0 * s, rgba(0xFFFFFF, 0.75), 30);
-                    ui.circle(cx, cy, r - 4.0 * s, rgba(0x120C06, 0.52), 26);
-                    ui.text_centered(cx, cy - 5.0 * s, 11.5 * s, TX, &format!("{:.1}", cd));
+                    ui.arc(cx, cy, r - 1.5 * s, -half_pi, -half_pi + tau * frac, 3.0 * s, rgba(0xFFFFFF, 0.8), 30);
+                    ui.circle(cx, cy, r * 0.70, rgba(0x120C06, 0.72), 26);
+                    ui.text_centered_shadow(cx, cy - 5.5 * s, 11.0 * s, TX, &format!("{:.1}", cd), true);
                 }
             }
-            Btn::SkillCycle => {
-                let c = elem.color;
-                let inner = [c[0] * 0.45 + 0.55, c[1] * 0.45 + 0.55, c[2] * 0.45 + 0.55, 0.90];
-                let outer = [c[0] * 0.40, c[1] * 0.40, c[2] * 0.40, 0.86];
-                ab_orb(ui, &hit, s, inner, outer, [c[0], c[1], c[2], 0.22]);
-                ui.text_centered(cx, cy - 9.5 * s, 7.4 * s, [c[0] * 0.65 + 0.35, c[1] * 0.65 + 0.35, c[2] * 0.65 + 0.35, 1.0], elem.name);
-                ui.text_centered(cx, cy + 2.0 * s, 6.0 * s, MUTED, "SWITCH");
-            }
-            Btn::Element => {
-                let c = elem.color;
-                let inner = [c[0] * 0.45 + 0.55, c[1] * 0.45 + 0.55, c[2] * 0.45 + 0.55, 0.90];
-                let outer = [c[0] * 0.40, c[1] * 0.40, c[2] * 0.40, 0.86];
-                ab_orb(ui, &hit, s, inner, outer, [c[0], c[1], c[2], 0.22]);
-                ui.text_centered(cx, cy - 9.0 * s, 7.0 * s, [c[0] * 0.65 + 0.35, c[1] * 0.65 + 0.35, c[2] * 0.65 + 0.35, 1.0], elem.name);
-                ui.text_centered(cx, cy + 2.5 * s, 6.0 * s, MUTED, "ELEMENT");
+            Btn::ElemAt(i) => {
+                let ei = i as usize;
+                if ei >= game::ELEMENTS.len() {
+                    continue;
+                }
+                let e = game::ELEMENTS[ei];
+                let on = ei == p.el;
+                ui.gem_orb(&hit, s, e.color, on, if on { 1.3 } else { 0.22 });
+                if !on {
+                    ui.circle(cx, cy, r * 0.94, rgba(0x120C06, 0.40), 24);
+                }
+                elem_icon(ui, cx, cy - 0.5 * s, s, ei, if on { [1.0, 0.98, 0.90] } else { [e.color[0] * 0.7 + 0.3, e.color[1] * 0.7 + 0.3, e.color[2] * 0.7 + 0.3] }, if on { 1.0 } else { 0.80 });
+                if on {
+                    ui.diamond(cx, cy - r - 9.0 * s, 3.0 * s, 4.0 * s, GOLD);
+                }
             }
             Btn::Fly => {
                 ui.pill(&hit, p.fly);
@@ -569,6 +723,15 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
             _ => {}
         }
     }
+    // Name of the active element above the rune row.
+    {
+        let (ex, _, _) = ui::elem_gem(w, h, 0);
+        let (ex4, _, _) = ui::elem_gem(w, h, 4);
+        let _ = ex4;
+        let label = format!("{}  -  {} SKILLS", elem.name, n_skills);
+        ui.text_centered_shadow(w * 0.5, h - 62.0 * s, 7.0 * s, [elem.color[0] * 0.5 + 0.5, elem.color[1] * 0.5 + 0.5, elem.color[2] * 0.5 + 0.5, 0.95], &label, false);
+        let _ = ex;
+    }
     // View pill: lowest pill in the left stack.
     {
         let vh = ui::view_hit(w, h);
@@ -585,7 +748,12 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         let jr = ui::joy_radius(s);
         ui.circle(jx, jy, jr, rgba(0xFFECBE, 0.10), 36);
         ui.circle(jx, jy, jr * 0.62, rgba(0xFFECBE, 0.05), 28);
-        ui.ring(jx, jy, jr, jr - 1.4 * s, rgba(0xFFECBE, 0.30), 36);
+        ui.ring(jx, jy, jr + 2.0 * s, jr, rgba(0x3A2A10, 0.78), 36);
+        ui.ring(jx, jy, jr - 1.2 * s, jr - 3.0 * s, rgba(0xE6BE62, 0.72), 36);
+        for k in 0..4 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4;
+            ui.diamond(jx + a.cos() * jr, jy + a.sin() * jr, 3.4 * s, 3.4 * s, rgba(0xF2CE7A, 0.95));
+        }
         let kx = jx + g.joy.x * jr * 0.44;
         let ky = jy - g.joy.y * jr * 0.44;
         ui.circle(kx, ky + 2.5 * s, jr * 0.43, rgba(0x000000, 0.38), 26);
@@ -759,6 +927,153 @@ fn ab_orb(ui: &mut UiBatch, hit: &Hit, s: f32, inner: [f32; 4], outer: [f32; 4],
     ui.circle(cx, cy, r + 1.2 * s, rgba(0xFFECBE, 0.42), 30);
     ui.circle_radial(cx, cy, r, inner, outer, 30);
     ui.arc(cx, cy, r * 0.78, -2.75, -1.25, 1.4 * s, [1.0, 1.0, 1.0, 0.14], 12);
+}
+
+/// Unique glyph for every skill id in game::ELEMENTS. Drawn inside the skill gem orb.
+fn skill_icon(ui: &mut UiBatch, cx: f32, cy: f32, s: f32, id: &str, col: [f32; 3], alpha: f32) {
+    let c = [col[0], col[1], col[2], alpha];
+    let dark = [0.12, 0.08, 0.04, 0.88 * alpha];
+    let k = s;
+    match id {
+        "meteor" => {
+            ui.circle(cx + 3.5 * k, cy + 2.5 * k, 4.2 * k, c, 10);
+            ui.line(cx - 6.0 * k, cy - 6.0 * k, cx + 1.0 * k, cy + 0.5 * k, 2.0 * k, c);
+            ui.line(cx - 1.0 * k, cy - 7.5 * k, cx + 3.5 * k, cy - 2.0 * k, 1.6 * k, c);
+            ui.line(cx - 7.5 * k, cy - 1.0 * k, cx - 2.5 * k, cy + 3.0 * k, 1.6 * k, c);
+        }
+        "nova" => {
+            ui.ring(cx, cy, 8.0 * k, 5.4 * k, c, 16);
+            ui.circle(cx, cy, 3.0 * k, c, 10);
+            ui.diamond(cx, cy - 10.0 * k, 2.2 * k, 2.8 * k, c);
+        }
+        "apoc" => {
+            ui.circle(cx - 5.0 * k, cy - 4.0 * k, 2.6 * k, c, 8);
+            ui.circle(cx + 4.0 * k, cy - 1.0 * k, 2.2 * k, c, 8);
+            ui.circle(cx, cy + 4.5 * k, 3.4 * k, c, 10);
+            ui.line(cx - 8.0 * k, cy - 8.5 * k, cx - 3.5 * k, cy - 4.5 * k, 1.4 * k, c);
+            ui.line(cx + 1.0 * k, cy - 6.5 * k, cx + 5.0 * k, cy - 2.5 * k, 1.4 * k, c);
+            ui.line(cx - 4.0 * k, cy - 1.0 * k, cx - 0.5 * k, cy + 2.5 * k, 1.4 * k, c);
+        }
+        "doom" => {
+            ui.circle(cx, cy, 8.0 * k, [0.06, 0.04, 0.10, 0.95 * alpha], 16);
+            ui.ring(cx, cy, 8.8 * k, 7.0 * k, c, 18);
+            ui.circle(cx, cy, 2.4 * k, [0.70, 0.55, 1.0, 0.9 * alpha], 10);
+        }
+        "boulder" => {
+            ui.tri([cx, cy - 8.5 * k], [cx + 7.5 * k, cy - 3.0 * k], [cx + 4.5 * k, cy + 6.5 * k], c);
+            ui.tri([cx, cy - 8.5 * k], [cx + 4.5 * k, cy + 6.5 * k], [cx - 4.0 * k, cy + 6.5 * k], c);
+            ui.tri([cx, cy - 8.5 * k], [cx - 4.0 * k, cy + 6.5 * k], [cx - 7.5 * k, cy - 3.0 * k], c);
+            ui.line(cx - 4.0 * k, cy - 1.0 * k, cx + 2.0 * k, cy + 2.5 * k, 1.4 * k, dark);
+            ui.line(cx + 2.0 * k, cy - 3.5 * k, cx + 4.0 * k, cy + 1.5 * k, 1.2 * k, dark);
+        }
+        "spikes" => {
+            for i in -1..=1 {
+                let ox = i as f32 * 5.6 * k;
+                let hh = if i == 0 { 9.0 } else { 6.5 };
+                ui.tri([cx + ox, cy - hh * k], [cx + ox + 2.8 * k, cy + 6.0 * k], [cx + ox - 2.8 * k, cy + 6.0 * k], c);
+            }
+            ui.line(cx - 9.0 * k, cy + 6.4 * k, cx + 9.0 * k, cy + 6.4 * k, 1.6 * k, dark);
+        }
+        "quake" => {
+            ui.line(cx - 9.0 * k, cy + 2.0 * k, cx - 4.0 * k, cy - 3.0 * k, 2.0 * k, c);
+            ui.line(cx - 4.0 * k, cy - 3.0 * k, cx, cy + 3.0 * k, 2.0 * k, c);
+            ui.line(cx, cy + 3.0 * k, cx + 4.0 * k, cy - 3.0 * k, 2.0 * k, c);
+            ui.line(cx + 4.0 * k, cy - 3.0 * k, cx + 9.0 * k, cy + 2.0 * k, 2.0 * k, c);
+            ui.diamond(cx, cy - 6.5 * k, 2.2 * k, 3.0 * k, c);
+        }
+        "glacier" => {
+            ui.diamond(cx, cy, 5.6 * k, 9.0 * k, c);
+            ui.line(cx, cy - 8.0 * k, cx, cy + 8.0 * k, 1.2 * k, dark);
+            ui.line(cx - 4.2 * k, cy, cx + 4.2 * k, cy, 1.2 * k, dark);
+            ui.line(cx - 2.6 * k, cy - 3.4 * k, cx + 2.6 * k, cy - 3.4 * k, 1.0 * k, [1.0, 1.0, 1.0, 0.5 * alpha]);
+        }
+        "frostnova" => snowflake(ui, cx, cy, 8.4 * k, 1.7 * k, c),
+        "zero" => {
+            snowflake(ui, cx, cy, 6.8 * k, 1.5 * k, c);
+            ui.diamond(cx, cy, 3.2 * k, 3.2 * k, [1.0, 1.0, 1.0, 0.9 * alpha]);
+        }
+        "thunder" => bolt(ui, cx, cy, 8.6 * k, c),
+        "cyclone" => {
+            for i in 0..3 {
+                let rr = (2.8 + i as f32 * 2.6) * k;
+                let a0 = -2.4 + i as f32 * 0.5;
+                ui.arc(cx, cy - i as f32 * 1.6 * k, rr, a0, a0 + 3.6, 1.8 * k, c, 12);
+            }
+        }
+        "wrath" => {
+            ui.line(cx - 8.0 * k, cy - 7.0 * k, cx + 8.0 * k, cy - 7.0 * k, 2.2 * k, c);
+            bolt(ui, cx, cy + 1.5 * k, 7.4 * k, c);
+        }
+        "slam" => {
+            ui.line(cx, cy - 8.5 * k, cx, cy + 1.0 * k, 3.2 * k, c);
+            ui.line(cx - 5.5 * k, cy - 3.0 * k, cx, cy + 2.5 * k, 3.0 * k, c);
+            ui.line(cx + 5.5 * k, cy - 3.0 * k, cx, cy + 2.5 * k, 3.0 * k, c);
+            ui.line(cx - 9.0 * k, cy + 6.5 * k, cx + 9.0 * k, cy + 6.5 * k, 2.2 * k, c);
+        }
+        "charge" => {
+            for i in 0..2 {
+                let ox = (i as f32 - 0.5) * 7.0 * k;
+                ui.line(cx + ox - 3.0 * k, cy - 7.0 * k, cx + ox + 4.0 * k, cy, 2.6 * k, c);
+                ui.line(cx + ox - 3.0 * k, cy + 7.0 * k, cx + ox + 4.0 * k, cy, 2.6 * k, c);
+            }
+        }
+        "skyfall" => {
+            ui.diamond(cx, cy - 1.0 * k, 5.0 * k, 5.0 * k, c);
+            ui.line(cx, cy - 10.0 * k, cx, cy - 4.5 * k, 2.2 * k, [1.0, 1.0, 1.0, 0.7 * alpha]);
+            ui.line(cx - 6.5 * k, cy + 8.0 * k, cx + 6.5 * k, cy + 8.0 * k, 2.2 * k, c);
+        }
+        "titan" => {
+            ui.tri([cx, cy - 9.5 * k], [cx + 9.0 * k, cy + 6.0 * k], [cx - 9.0 * k, cy + 6.0 * k], c);
+            ui.line(cx, cy - 5.5 * k, cx + 3.0 * k, cy - 0.5 * k, 1.4 * k, dark);
+            ui.line(cx, cy - 5.5 * k, cx - 3.0 * k, cy - 0.5 * k, 1.4 * k, dark);
+            ui.line(cx - 9.0 * k, cy + 7.4 * k, cx + 9.0 * k, cy + 7.4 * k, 1.8 * k, [1.0, 1.0, 0.92, 0.85 * alpha]);
+        }
+        _ => {
+            ui.diamond(cx, cy, 6.0 * k, 6.0 * k, c);
+        }
+    }
+}
+
+fn snowflake(ui: &mut UiBatch, cx: f32, cy: f32, len: f32, w: f32, col: [f32; 4]) {
+    for k in 0..3 {
+        let a = std::f32::consts::FRAC_PI_3 * k as f32 + 0.52;
+        ui.line(cx - a.cos() * len, cy - a.sin() * len, cx + a.cos() * len, cy + a.sin() * len, w, col);
+    }
+}
+
+fn bolt(ui: &mut UiBatch, cx: f32, cy: f32, k: f32, col: [f32; 4]) {
+    // `k` is the bolt height; stroke widths stay proportional and thin.
+    let w = k * 0.30;
+    ui.line(cx + 0.30 * k, cy - k, cx - 0.44 * k, cy + 0.08 * k, w, col);
+    ui.line(cx - 0.44 * k, cy + 0.08 * k, cx + 0.38 * k, cy + 0.08 * k, w * 0.92, col);
+    ui.line(cx + 0.38 * k, cy + 0.08 * k, cx - 0.30 * k, cy + k, w, col);
+}
+
+/// Unique glyph for every element gem: fire, earth, frost, storm, strength.
+fn elem_icon(ui: &mut UiBatch, cx: f32, cy: f32, s: f32, idx: usize, col: [f32; 3], alpha: f32) {
+    let c = [col[0], col[1], col[2], alpha];
+    let dark = [0.12, 0.08, 0.04, 0.85 * alpha];
+    match idx {
+        0 => {
+            ui.circle(cx, cy + 3.0 * s, 5.2 * s, c, 12);
+            ui.tri([cx, cy - 8.5 * s], [cx + 5.4 * s, cy + 3.0 * s], [cx - 4.0 * s, cy + 4.0 * s], c);
+            ui.tri([cx, cy - 8.5 * s], [cx - 5.4 * s, cy + 3.0 * s], [cx - 1.0 * s, cy + 4.5 * s], c);
+            ui.tri([cx + 0.4 * s, cy - 0.5 * s], [cx + 2.8 * s, cy + 5.0 * s], [cx - 2.6 * s, cy + 5.0 * s], [1.0, 0.94, 0.72, 0.92 * alpha]);
+        }
+        1 => {
+            ui.tri([cx, cy - 8.5 * s], [cx + 9.0 * s, cy + 6.5 * s], [cx - 9.0 * s, cy + 6.5 * s], c);
+            ui.tri([cx, cy - 8.5 * s], [cx + 3.2 * s, cy - 1.5 * s], [cx - 3.2 * s, cy - 1.5 * s], [1.0, 1.0, 0.94, 0.88 * alpha]);
+            ui.line(cx - 9.0 * s, cy + 7.2 * s, cx + 9.0 * s, cy + 7.2 * s, 1.8 * s, dark);
+        }
+        2 => snowflake(ui, cx, cy, 8.6 * s, 2.0 * s, c),
+        3 => bolt(ui, cx, cy + 0.5 * s, 8.0 * s, c),
+        _ => {
+            ui.diamond(cx, cy, 7.8 * s, 8.8 * s, c);
+            ui.diamond(cx, cy, 4.8 * s, 5.8 * s, [0.16, 0.11, 0.05, 0.86 * alpha]);
+            ui.line(cx - 3.0 * s, cy, cx + 3.0 * s, cy, 1.8 * s, c);
+            ui.line(cx, cy - 3.4 * s, cx, cy + 3.4 * s, 1.8 * s, c);
+        }
+    }
 }
 
 fn draw_minimap(g: &Game, ui: &mut UiBatch) {

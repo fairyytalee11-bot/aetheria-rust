@@ -166,6 +166,13 @@ fn main() {
                 "pause" => {
                     g.on_back();
                 }
+                "gfx" => {
+                    g.on_back();
+                    g.gfx_open = true;
+                }
+                "hud_gfx" => {
+                    g.gfx_open = true;
+                }
                 other => panic!("unknown state {other}"),
             }
         }
