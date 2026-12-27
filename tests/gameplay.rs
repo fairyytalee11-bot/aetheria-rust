@@ -522,10 +522,9 @@ fn wildlife_species_registry_spawn_and_combat() {
     g.pointer_down(1, ax, ay);
     for _ in 0..96 {
         g.update(1.0 / 60.0);
-        // Keep only the hare, so newly spawned wildlife cannot take the hit.
-        if g.mobs.len() > 1 {
-            g.mobs.truncate(1);
-        }
+        // Keep only the hare, so newly spawned wildlife cannot take the hit. Filter by position:
+        // new spawns can be inserted at the front of the list, not only appended.
+        g.mobs.retain(|m| (m.pos.x - hx).hypot(m.pos.z - pz) < 2.0);
     }
     g.pointer_up(1);
     assert_eq!(g.player.kills, k0 + 1, "attack did not kill the hare");
