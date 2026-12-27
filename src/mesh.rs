@@ -4,7 +4,8 @@ use crate::math::{V3};
 /// 0 generic, 1 terrain, 2 stone masonry, 3 roof shingle, 4 plaster, 5 wood bark, 6 rock, 7 foliage,
 /// 8 unlit additive (no fog), 9 unlit with fog (lit windows), 10 water, 11 waterfall, 12 portal,
 /// 13 grass tufts (cut past the grass distance), 14 small detail (flowers, cut past the detail
-/// distance), 15 faceted crystal (fresnel rim + sun glint).
+/// distance), 15 faceted crystal (fresnel rim + sun glint), 16 characters (cloth, skin and fur:
+/// soft wrap light with a sky rim and no ground grain).
 pub const MAT_GENERIC: f32 = 0.0;
 pub const MAT_TERRAIN: f32 = 1.0;
 pub const MAT_STONE: f32 = 2.0;
@@ -21,6 +22,7 @@ pub const MAT_PORTAL: f32 = 12.0;
 pub const MAT_GRASS: f32 = 13.0;
 pub const MAT_DETAIL: f32 = 14.0;
 pub const MAT_CRYSTAL: f32 = 15.0;
+pub const MAT_CHAR: f32 = 16.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -204,6 +206,108 @@ impl MeshBuilder {
         self.quad_n(my + az - ax, my + az + ax, my - az + ax, my - az - ax, -ny, color);
         self.quad_n(pz - ax - ay, pz + ax - ay, pz + ax + ay, pz - ax + ay, nz, color);
         self.quad_n(mz + ax - ay, mz - ax - ay, mz - ax + ay, mz + ax + ay, -nz, color);
+    }
+
+    /// Tapered round prism between two points (radius r0 at `a`, radius r1 at `b`), smooth shaded,
+    /// with flat end caps. Good for limbs, tails, horns, necks and staffs.
+    pub fn taper(&mut self, a: V3, b: V3, r0: f32, r1: f32, sides: usize, color: [f32; 4]) {
+        let d = b - a;
+        let len = d.len();
+        if len < 1e-4 {
+            return;
+        }
+        let n = sides.max(4);
+        let dir = d * (1.0 / len);
+        let mut side = dir.cross(V3::UP);
+        if side.len() < 0.01 {
+            side = dir.cross(V3::new(1.0, 0.0, 0.0));
+        }
+        let side = side.norm();
+        let up = dir.cross(side).norm();
+        let slope = (r0 - r1) / len;
+        let ring = |mb: &mut MeshBuilder, c: V3, r: f32| {
+            for i in 0..=n {
+                let th = std::f32::consts::TAU * i as f32 / n as f32;
+                let radial = side * th.cos() + up * th.sin();
+                let p = c + radial * r;
+                let nrm = (radial + dir * slope).norm();
+                mb.verts.push(WorldVertex::with_mat(p, nrm, color, mb.cur_mat));
+            }
+        };
+        let base = self.verts.len() as u16;
+        ring(self, a, r0);
+        ring(self, b, r1);
+        let row = (n + 1) as u16;
+        for i in 0..n as u16 {
+            let a0 = base + i;
+            let b0 = a0 + 1;
+            let c0 = a0 + row;
+            let d0 = c0 + 1;
+            self.idx.extend_from_slice(&[a0, c0, b0, b0, c0, d0]);
+        }
+        for (c, r, nb) in [(a, r0, -dir), (b, r1, dir)] {
+            if r <= 1e-4 {
+                continue;
+            }
+            let ic = self.vert(c, nb, color);
+            for i in 0..n as u16 {
+                let th0 = std::f32::consts::TAU * i as f32 / n as f32;
+                let th1 = std::f32::consts::TAU * (i + 1) as f32 / n as f32;
+                let p0 = c + (side * th0.cos() + up * th0.sin()) * r;
+                let p1 = c + (side * th1.cos() + up * th1.sin()) * r;
+                let i0 = self.vert(p0, nb, color);
+                let i1 = self.vert(p1, nb, color);
+                self.tri_idx(ic, i0, i1);
+            }
+        }
+    }
+
+    /// Tapered elliptical column standing on `base` (height along Y), rotated by `yaw`.
+    /// Radii are half widths on X and Z. Good for tunics, torsos, sleeves and skirts.
+    pub fn frustum(&mut self, base: V3, rx0: f32, rz0: f32, rx1: f32, rz1: f32, height: f32, sides: usize, yaw: f32, color: [f32; 4]) {
+        let n = sides.max(4);
+        let (sy, cy) = yaw.sin_cos();
+        let rot = |x: f32, z: f32| -> (f32, f32) { (x * cy + z * sy, -x * sy + z * cy) };
+        let mut ring = |mb: &mut MeshBuilder, y: f32, rx: f32, rz: f32, ny: f32| {
+            for i in 0..=n {
+                let th = std::f32::consts::TAU * i as f32 / n as f32;
+                let (lx, lz) = rot(th.cos() * rx, th.sin() * rz);
+                let (nx0, nz0) = rot(th.cos(), th.sin());
+                let _ = ny;
+                let nrm = V3::new(nx0, (rx - rx1 + rz - rz1) * 0.5 / height.max(0.05), nz0).norm();
+                let p = base + V3::new(lx, y, lz);
+                mb.verts.push(WorldVertex::with_mat(p, nrm, color, mb.cur_mat));
+            }
+        };
+        let i0 = self.verts.len() as u16;
+        ring(self, 0.0, rx0, rz0, 0.0);
+        ring(self, height, rx1, rz1, 1.0);
+        let row = (n + 1) as u16;
+        for i in 0..n as u16 {
+            let a0 = i0 + i;
+            let b0 = a0 + 1;
+            let c0 = a0 + row;
+            let d0 = c0 + 1;
+            self.idx.extend_from_slice(&[a0, c0, b0, b0, c0, d0]);
+        }
+        let top_c = base + V3::new(0.0, height, 0.0);
+        let bot_c = base;
+        let it = self.vert(top_c, V3::UP, color);
+        let ib = self.vert(bot_c, -V3::UP, color);
+        for i in 0..n as u16 {
+            let th0 = std::f32::consts::TAU * i as f32 / n as f32;
+            let th1 = std::f32::consts::TAU * (i + 1) as f32 / n as f32;
+            let (tx0, tz0) = rot(th0.cos() * rx1, th0.sin() * rz1);
+            let (tx1, tz1) = rot(th1.cos() * rx1, th1.sin() * rz1);
+            let (bx0, bz0) = rot(th0.cos() * rx0, th0.sin() * rz0);
+            let (bx1, bz1) = rot(th1.cos() * rx0, th1.sin() * rz0);
+            let a = self.vert(top_c + V3::new(tx0, 0.0, tz0), V3::UP, color);
+            let b = self.vert(top_c + V3::new(tx1, 0.0, tz1), V3::UP, color);
+            self.tri_idx(it, a, b);
+            let c = self.vert(bot_c + V3::new(bx0, 0.0, bz0), -V3::UP, color);
+            let d = self.vert(bot_c + V3::new(bx1, 0.0, bz1), -V3::UP, color);
+            self.tri_idx(ib, d, c);
+        }
     }
 
     /// Low-poly ellipsoid, smooth shaded.

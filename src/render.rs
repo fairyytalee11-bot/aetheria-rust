@@ -305,7 +305,7 @@ void main() {
         return;
     }
     // ---- crystal (15): cut gem with a bright fresnel rim, sun glint and a slow inner pulse ----
-    if (mat > 14.5) {
+    if (mat > 14.5 && mat < 15.5) {
         vec3 V = normalize(u_cam_pos - v_wpos);
         vec3 nc = normalize(v_norm + vec3(0.0, 0.0001, 0.0));
         float fres = pow(1.0 - clamp(dot(nc, V), 0.0, 1.0), 2.4);
@@ -317,6 +317,21 @@ void main() {
         c += u_sun_color * spec * 0.95;
         c *= 0.88 + 0.12 * sin(v_wpos.x * 0.9 + v_wpos.y * 1.3 + v_wpos.z * 0.7);
         gl_FragColor = vec4(mix(c, u_fog_color, fogAmt() * 0.55), alpha);
+        return;
+    }
+    // ---- characters (16): soft cloth, skin and fur shading with a cool sky rim ----
+    if (mat > 15.5) {
+        vec3 n = normalize(v_norm + vec3(0.0, 0.0001, 0.0));
+        vec3 V = normalize(u_cam_pos - v_wpos);
+        float diff = max(dot(n, u_sun_dir), 0.0);
+        float wrap = max(dot(n, u_sun_dir) * 0.55 + 0.45, 0.0);
+        float sky = 0.5 + 0.5 * n.y;
+        float rim = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 2.2);
+        vec3 amb = u_ambient * mix(0.80, 1.0, sky) * 1.04;
+        vec3 c = col * (amb * 0.92 + u_sun_color * (diff * 0.60 + wrap * 0.34));
+        c += (vec3(0.60, 0.72, 0.96) * 0.42 + u_sun_color * 0.25) * rim * 0.34;
+        c = max(c, v_color.rgb * 0.32);
+        gl_FragColor = vec4(mix(c, u_fog_color, fogAmt()), alpha);
         return;
     }
     // ---- lit materials: hemisphere ambient, wrap sun, bounce light and texture ----
@@ -971,63 +986,150 @@ fn add_portal_quad(out: &mut Vec<WorldVertex>, c: V3, right: V3, up: V3, size: f
     out.push(WorldVertex::special(p3, n, col, m, 0.0, 1.0));
 }
 
-fn limb(mb: &mut MeshBuilder, base: V3, r: V3, u: V3, f: V3, side_x: f32, joint_y: f32, angle: f32, half_w: f32, half_len: f32, half_d: f32, col: [f32; 4]) -> (V3, V3) {
-    let joint = base + r * side_x + u * joint_y;
-    let ay = (u * angle.cos() + f * angle.sin()) * half_len;
-    let c = joint - ay;
-    mb.box_axes(c, r * half_w, ay, f * half_d, col);
-    (joint, joint - ay * 2.0)
+/// Local-space rig helper for characters and wildlife. Positions and sizes are in model units
+/// (1 unit = 1 metre at scale 1) and are placed by the entity's base, facing and scale.
+#[derive(Clone, Copy)]
+struct Rig {
+    base: V3,
+    r: V3,
+    u: V3,
+    f: V3,
+    yaw: f32,
+    sc: f32,
 }
 
-fn build_player(out: &mut Vec<WorldVertex>, p: &Player, _time: f32) {
+impl Rig {
+    fn new(base: V3, yaw: f32, sc: f32) -> Self {
+        Rig {
+            base,
+            r: V3::new(yaw.cos(), 0.0, -yaw.sin()),
+            u: V3::UP,
+            f: V3::new(yaw.sin(), 0.0, yaw.cos()),
+            yaw,
+            sc,
+        }
+    }
+    fn p(&self, l: [f32; 3]) -> V3 {
+        self.base + self.r * (l[0] * self.sc) + self.u * (l[1] * self.sc) + self.f * (l[2] * self.sc)
+    }
+    /// Ellipsoid with radii along local right (rx), up (ry) and forward (rz).
+    fn ell(&self, mb: &mut MeshBuilder, l: [f32; 3], rx: f32, ry: f32, rz: f32, col: [f32; 4]) {
+        mb.ellipsoid(self.p(l), V3::new(rx * self.sc, ry * self.sc, rz * self.sc), 7, 4, col, self.yaw);
+    }
+    /// Tapered round limb or horn between two local points.
+    fn tap(&self, mb: &mut MeshBuilder, a: [f32; 3], b: [f32; 3], r0: f32, r1: f32, col: [f32; 4]) {
+        mb.taper(self.p(a), self.p(b), r0 * self.sc, r1 * self.sc, 6, col);
+    }
+    /// Limb segment hanging from `from` with swing angle `ang` (positive = forward). Returns the end.
+    fn seg(&self, mb: &mut MeshBuilder, from: [f32; 3], ang: f32, len: f32, r0: f32, r1: f32, col: [f32; 4]) -> [f32; 3] {
+        let to = seg_end(from, ang, len);
+        self.tap(mb, from, to, r0, r1, col);
+        to
+    }
+    /// Local box with half extents along right, up and forward, tilted by `pitch` around right.
+    fn lbox(&self, mb: &mut MeshBuilder, c: [f32; 3], hx: f32, hy: f32, hz: f32, pitch: f32, col: [f32; 4]) {
+        let (s, co) = pitch.sin_cos();
+        let ax = self.r * (hx * self.sc);
+        let ay = (self.u * co - self.f * s) * (hy * self.sc);
+        let az = (self.f * co + self.u * s) * (hz * self.sc);
+        mb.box_axes(self.p(c), ax, ay, az, col);
+    }
+    /// Flat panel on side `sx` (+1 right, -1 left) raised by `flap` radians around the body axis.
+    fn wing(&self, mb: &mut MeshBuilder, c: [f32; 3], sx: f32, hx: f32, hy: f32, hz: f32, flap: f32, col: [f32; 4]) {
+        let ax = (self.r * flap.cos() + self.u * (sx * flap.sin())) * (hx * self.sc);
+        let ay = self.u * (hy * self.sc);
+        let az = self.f * (hz * self.sc);
+        mb.box_axes(self.p(c), ax, ay, az, col);
+    }
+}
+
+fn seg_end(from: [f32; 3], ang: f32, len: f32) -> [f32; 3] {
+    [from[0], from[1] - ang.cos() * len, from[2] + ang.sin() * len]
+}
+
+fn build_player(out: &mut Vec<WorldVertex>, p: &Player, time: f32) {
     let mut mb = MeshBuilder::new();
-    let base = V3::new(p.pos.x, p.pos.y, p.pos.z);
-    let f = V3::new(p.yaw.sin(), 0.0, p.yaw.cos()).norm();
-    let r = V3::new(p.yaw.cos(), 0.0, -p.yaw.sin());
-    let u = V3::UP;
+    mb.set_mat(crate::mesh::MAT_CHAR);
+    let rig = Rig::new(p.pos, p.yaw, 1.0);
+    let (r, f, u) = (rig.r, rig.f, rig.u);
     let speed = (p.vel.x * p.vel.x + p.vel.z * p.vel.z).sqrt();
     let move_f = clamp(speed / 6.0, 0.0, 1.25);
+    let walk = move_f.min(1.0);
     let phase = p.anim_t * 9.0;
-    let swing = phase.sin() * 0.62 * move_f.min(1.0);
-    let mut arm_r = -swing * 0.85;
-    let mut arm_l = swing * 0.85;
-    let mut leg_l = swing;
-    let mut leg_r = -swing;
-    let mut lean = 0.06 * move_f;
-    let mut bob = (phase * 2.0).sin().abs() * 0.045 * move_f;
+    let stride = phase.sin() * 0.62 * walk;
+    let breathe = (time * 1.7).sin() * 0.012;
+
+    // ---- pose: walk cycle, fly, jump, attack, dodge and hurt blend into one skeleton ----
+    let mut leg_l = stride;
+    let mut leg_r = -stride;
+    let mut arm_l = -stride * 0.85;
+    let mut arm_r = stride * 0.85;
+    let mut elbow_l = 0.28 + 0.30 * walk;
+    let mut elbow_r = 0.28 + 0.30 * walk;
+    let mut lean = 0.05 + 0.08 * move_f;
+    let mut bob = (phase * 2.0).sin().abs() * 0.05 * walk + breathe;
+    let mut twist = phase.sin() * 0.10 * walk;
+    let mut brace = 0.0;
     if p.fly {
-        leg_l = 0.15;
-        leg_r = -0.14;
-        arm_l = -0.45;
-        arm_r = 0.45;
-        lean = 0.5;
-        bob = 0.0;
+        leg_l = -0.42;
+        leg_r = -0.30;
+        arm_l = -0.95;
+        arm_r = -0.95;
+        elbow_l = 0.20;
+        elbow_r = 0.20;
+        lean = 0.62;
+        bob = breathe;
+        twist = 0.0;
+    } else if !p.on_ground {
+        leg_l = 0.62;
+        leg_r = -0.30;
+        arm_l = 0.85;
+        arm_r = -0.55;
+        elbow_l = 0.55;
+        elbow_r = 0.35;
+        lean = 0.10;
+        twist = 0.0;
     }
     if let Some(a) = &p.attack {
         let at = clamp(a.t / a.dur, 0.0, 1.0);
         let k = (at * std::f32::consts::PI).sin();
         arm_r = match a.kind {
-            0 => 1.7 * k,
-            1 => 0.35 * k + 1.35 * k,
-            2 => 2.25 * k,
-            _ => 1.35 * k,
+            0 => 1.95 * k,
+            1 => 1.75 * k,
+            2 => 2.35 * k,
+            _ => 1.45 * k,
         };
-        arm_l = -0.55 * k;
-        leg_l *= 0.35;
-        leg_r *= 0.35;
-        lean += 0.16 * k;
+        elbow_r = 0.22 + 0.20 * (1.0 - k);
+        arm_l = 0.55 * k;
+        elbow_l = 0.75 + 0.35 * k;
+        leg_l *= 0.30;
+        leg_r *= 0.30;
+        lean += 0.20 * k;
+        twist = 0.16 * k;
+        brace = 0.10 * k;
     }
     if p.dodge_t > 0.0 {
-        lean = 0.75;
-        leg_l = -0.5;
-        leg_r = 0.55;
+        lean = 0.85;
+        leg_l = -0.50;
+        leg_r = 0.62;
+        arm_l = -0.60;
+        arm_r = -0.60;
+        elbow_l = 0.45;
+        elbow_r = 0.45;
+        bob = 0.05;
+        twist = 0.0;
     }
-    // Colors aligned with orig.html buildPlayer (shirt #2a3f8a, shirt2 #3d58b4, shirt3 #e8c040,
-    // pants #2a2a3a, boots #4a2e1c, metal #c8d0dc, skin #e6bf9a, hair #3a2416, cape #a8201a).
+    if p.hurt_t > 0.0 {
+        lean -= 0.14 * clamp(p.hurt_t / 0.24, 0.0, 1.0);
+    }
+    let flex = |a: f32| -> f32 { 0.10 + 0.55 * clamp(-a / 0.62, 0.0, 1.0) };
+
+    // Palette from orig.html buildPlayer.
     let tunic = rgba(0x2A3F8A, 1.0);
     let tunic_dark = rgba(0x3D58B4, 1.0);
     let pants = rgba(0x2A2A3A, 1.0);
     let skin = rgba(0xE6BF9A, 1.0);
+    let skin_d = rgba(0xC9A07C, 1.0);
     let boot = rgba(0x4A2E1C, 1.0);
     let leather = rgba(0x5A3A20, 1.0);
     let cape = rgba(0xA8201A, 1.0);
@@ -1036,93 +1138,141 @@ fn build_player(out: &mut Vec<WorldVertex>, p: &Player, _time: f32) {
     let hair = rgba(0x3A2416, 1.0);
     let metal = rgba(0xC8D0DC, 1.0);
     let metal_dark = rgba(0x8E96A6, 1.0);
+    let glow_gem = [0.42, 0.85, 1.0, 1.0];
 
-    let off = |b: V3, rr: f32, uu: f32, ff: f32| b + r * rr + u * uu + f * ff;
+    // ---- cape: three hinged panels that lift with speed and flutter while walking ----
+    let lift = 0.16 * move_f + if p.fly { 0.85 } else { 0.0 } + 0.10 * brace + if p.on_ground { 0.0 } else { 0.22 };
+    let sway = phase.sin() * 0.10 * walk + (time * 1.6).sin() * 0.05;
+    let seg_len = 0.34;
+    let mut cp = rig.p([0.0, 1.50 + bob, -0.175 + 0.30 * lean]);
+    let mut ld = -u;
+    let mut lw = 0.38;
+    for k in 0..3 {
+        let kf = k as f32;
+        let a = lift + sway * (0.55 + 0.35 * kf) + 0.05 * kf;
+        let d = (-u * a.cos() - f * a.sin()).norm();
+        let q = cp + d * seg_len;
+        let w0 = 0.29 + 0.045 * kf;
+        let th = d.cross(r).norm();
+        let col = if k == 1 { cape } else if k == 2 { cape_dark } else { cape };
+        mb.box_axes((cp + q) * 0.5, r * w0, d * (seg_len * 0.5 + 0.025), th * 0.03, col);
+        cp = q;
+        ld = d;
+        lw = w0;
+    }
+    let lt = ld.cross(r).norm();
+    mb.box_axes(cp, r * (lw + 0.015), ld * 0.045, lt * 0.036, gold);
+    rig.ell(&mut mb, [0.0, 1.515 + bob, 0.155 + 0.42 * lean], 0.075, 0.075, 0.05, gold);
 
-    // ---- back gear: sword and long cape ----
-    // bare sword strapped across the back; the hilt rises above the right shoulder
-    let hilt = off(base, 0.36, 2.04 + bob, -0.31);
-    let tip = off(base, -0.36, 0.74 + bob, -0.33);
+    // ---- sword on the back: bright edge, dark fuller, gold guard and pommel ----
+    let hilt = rig.p([0.36, 2.04 + bob, -0.30]);
+    let tip = rig.p([-0.36, 0.76 + bob, -0.33]);
     let sd = (hilt - tip).norm();
-    let guard = hilt - sd * 0.38;
-    mb.box_axes((tip + guard) * 0.5, sd * ((guard - tip).len() * 0.5), r * 0.075, f * 0.028, metal);
-    mb.box_axes(guard, r * 0.24, sd * 0.045, f * 0.05, gold);
-    mb.box_axes(guard + sd * 0.17, sd * 0.15, r * 0.04, f * 0.04, leather);
+    let guard = hilt - sd * 0.36;
+    let blade_c = (tip + guard) * 0.5;
+    let bl = (guard - tip).len() * 0.5;
+    mb.box_axes(blade_c, r * 0.068, sd * bl, f * 0.022, metal_dark);
+    mb.box_axes(blade_c + f * 0.016, r * 0.042, sd * (bl * 0.96), f * 0.014, metal);
+    mb.box_axes(guard, r * 0.23, sd * 0.045, f * 0.05, gold);
+    mb.box_axes(guard + sd * 0.16, sd * 0.14, r * 0.04, f * 0.04, leather);
     mb.ellipsoid(hilt, V3::splat(0.07), 6, 3, gold, 0.0);
-    // long cape from the shoulders down to the calves
-    let cape_top = off(base, 0.0, 1.56 + bob, -0.17);
-    let cape_dir = (f * (0.10 + 0.26 * move_f + if p.fly { 0.55 } else { 0.0 }) - u).norm();
-    let cape_len = 0.68;
-    let cc = cape_top + cape_dir * cape_len;
-    mb.box_axes(cc, r * 0.34, cape_dir * cape_len, f * 0.04, cape);
-    let hem = cape_top + cape_dir * (cape_len * 2.0 - 0.03);
-    mb.box_axes(hem, r * 0.35, cape_dir * 0.045, f * 0.05, gold);
-    mb.box_axes(off(base, 0.0, 1.53 + bob, -0.15), r * 0.39, u * 0.10, f * 0.06, cape_dark);
 
-    // ---- torso ----
-    // gold scarf wrapped at the neck
-    mb.box_axes(off(base, 0.0, 1.53 + bob, 0.08 + lean * 0.15), r * 0.24, u * 0.065, f * 0.19, gold);
-    mb.box_axes(off(base, 0.09, 1.44 + bob, -0.20), r * 0.07, u * 0.22, f * 0.04, gold);
-    let torso_c = off(base, 0.0, 1.22 + bob, lean * 0.30);
-    mb.box_axes(torso_c, r * 0.30, u * 0.34, f * 0.17, tunic);
-    // tunic skirt over the hips with a gold hem
-    mb.box_axes(off(base, 0.0, 0.80 + bob, lean * 0.20), r * 0.335, u * 0.13, f * 0.20, tunic_dark);
-    mb.box_axes(off(base, 0.0, 0.675 + bob, lean * 0.20), r * 0.34, u * 0.035, f * 0.205, gold);
-    // breastplate with a gold emblem
-    mb.box_axes(off(base, 0.0, 1.25 + bob, 0.185 + lean * 0.30), r * 0.25, u * 0.24, f * 0.045, metal);
-    mb.box_axes(off(base, 0.0, 1.27 + bob, 0.21 + lean * 0.30), r * 0.06, u * 0.10, f * 0.03, gold);
-    mb.box_axes(off(base, 0.0, 1.10 + bob, 0.20 + lean * 0.30), r * 0.24, u * 0.035, f * 0.035, metal_dark);
-    // belt, buckle and side pouch
-    mb.box_axes(off(base, 0.0, 0.93 + bob, lean * 0.22), r * 0.31, u * 0.055, f * 0.185, leather);
-    mb.box_axes(off(base, 0.0, 0.93 + bob, 0.19 + lean * 0.22), r * 0.07, u * 0.06, f * 0.02, gold);
-    mb.box_axes(off(base, 0.31, 0.86 + bob, 0.08 + lean * 0.2), r * 0.07, u * 0.10, f * 0.09, leather);
-    // layered shoulder pauldrons
+    // ---- legs: thigh, knee guard, shin, boot and toe cap ----
+    for (sx, hip_a) in [(-1.0f32, leg_l), (1.0, leg_r)] {
+        let hip = [sx * 0.165, 0.93 + bob, 0.0];
+        let knee = rig.seg(&mut mb, hip, hip_a, 0.42, 0.135, 0.105, pants);
+        let kw = rig.p(knee);
+        mb.ellipsoid(kw, V3::splat(0.105), 7, 4, pants, 0.0);
+        mb.ellipsoid(kw + f * 0.085 + u * 0.01, V3::new(0.085, 0.095, 0.055), 6, 4, metal, 0.0);
+        let ankle = rig.seg(&mut mb, knee, hip_a - flex(hip_a), 0.40, 0.105, 0.085, pants);
+        let kw2 = rig.p(knee);
+        let aw = rig.p(ankle);
+        let mid = kw2 + (aw - kw2) * 0.52;
+        mb.taper(mid, aw, 0.108, 0.095, 7, boot);
+        mb.ellipsoid(mid, V3::new(0.115, 0.058, 0.115), 7, 4, leather, 0.0);
+        mb.box_axes(aw - u * 0.045 + f * 0.075, r * 0.112, u * 0.06, f * 0.19, boot);
+        mb.box_axes(aw - u * 0.05 + f * 0.235, r * 0.098, u * 0.05, f * 0.055, metal_dark);
+    }
+
+    // ---- tunic skirt, gold hem, torso, breastplate, belt and pouch ----
+    mb.frustum(rig.p([0.0, 0.735 + bob, 0.06 * lean]), 0.405, 0.275, 0.405, 0.275, 0.05, 10, p.yaw, gold);
+    mb.frustum(rig.p([0.0, 0.75 + bob, 0.07 * lean]), 0.395, 0.265, 0.315, 0.20, 0.31, 10, p.yaw, tunic_dark);
+    mb.frustum(rig.p([0.0, 0.99 + bob, 0.16 * lean]), 0.30, 0.175, 0.36, 0.205, 0.50, 12, p.yaw, tunic);
+    mb.frustum(rig.p([0.0, 0.90 + bob, 0.13 * lean]), 0.325, 0.20, 0.315, 0.19, 0.075, 10, p.yaw, leather);
+    mb.frustum(rig.p([0.0, 1.42 + bob, 0.40 * lean]), 0.315, 0.195, 0.24, 0.16, 0.10, 10, p.yaw, gold);
+    // breastplate and diamond emblem
+    let bc = rig.p([0.0, 1.25 + bob, 0.175 + 0.36 * lean]);
+    mb.box_axes(bc, r * 0.24, u * 0.215, f * 0.05, metal);
+    mb.box_axes(bc - u * 0.18, r * 0.225, u * 0.03, f * 0.04, metal_dark);
+    let em = rig.p([0.0, 1.27 + bob, 0.225 + 0.36 * lean]);
+    mb.box_axes(em, (r + u).norm() * 0.055, (u - r).norm() * 0.055, f * 0.028, gold);
+    // belt buckle, pouch and back scabbard strap
+    let bk = rig.p([0.0, 0.938 + bob, 0.20 + 0.13 * lean]);
+    mb.box_axes(bk, (r + u).norm() * 0.05, (u - r).norm() * 0.05, f * 0.026, gold);
+    mb.box_axes(rig.p([0.31, 0.85 + bob, 0.08 + 0.1 * lean]), r * 0.065, u * 0.095, f * 0.085, leather);
+    mb.box_axes(rig.p([0.0, 1.44 + bob, 0.0 + 0.4 * lean]), r * 0.33, u * 0.028, f * 0.19, leather);
+
+    // ---- arms: pauldrons, sleeve, elbow guard, bracer and glove ----
+    let mut hand_r = V3::ZERO;
+    for (sx, ang, elbow) in [(-1.0f32, arm_l, elbow_l), (1.0, arm_r, elbow_r)] {
+        let sh = [sx * 0.35, 1.43 + bob, 0.44 * lean + sx * twist];
+        rig.ell(&mut mb, [sh[0] + sx * 0.03, sh[1] + 0.02, sh[2]], 0.145, 0.105, 0.15, metal);
+        rig.ell(&mut mb, [sh[0] + sx * 0.10, sh[1] - 0.10, sh[2]], 0.095, 0.07, 0.115, metal_dark);
+        let el = rig.seg(&mut mb, sh, ang, 0.30, 0.105, 0.088, tunic_dark);
+        let elw = rig.p(el);
+        mb.ellipsoid(elw, V3::splat(0.092), 6, 4, metal_dark, 0.0);
+        let wr = rig.seg(&mut mb, el, ang + elbow, 0.28, 0.086, 0.07, tunic_dark);
+        let elw2 = rig.p(el);
+        let ww = rig.p(wr);
+        mb.taper(elw2 + (ww - elw2) * 0.45, ww, 0.092, 0.08, 7, metal);
+        mb.ellipsoid(ww, V3::splat(0.085), 6, 4, leather, 0.0);
+        if sx > 0.0 {
+            hand_r = ww;
+        }
+    }
+    // ---- sword in the right hand while a swing runs: the blade sweeps from up-back to forward-down ----
+    if let Some(a) = &p.attack {
+        let at = clamp(a.t / a.dur, 0.0, 1.0);
+        let k = (at * std::f32::consts::PI).sin();
+        let up_dir = (u - f * 0.45 + r * 0.15).norm();
+        let down_dir = (f * 0.92 - u * 0.30 + r * 0.12).norm();
+        let d = (up_dir * (1.0 - k) + down_dir * k).norm();
+        let side = d.cross(r).norm();
+        mb.taper(hand_r - d * 0.14, hand_r + d * 0.10, 0.042, 0.046, 6, leather);
+        mb.box_axes(hand_r + d * 0.13, r * 0.20, d * 0.04, side * 0.055, gold);
+        mb.box_axes(hand_r + d * 0.62, r * 0.075, d * 0.44, side * 0.026, metal_dark);
+        mb.box_axes(hand_r + d * 0.62 + side * 0.03, r * 0.030, d * 0.42, side * 0.022, metal);
+        mb.ellipsoid(hand_r - d * 0.17, V3::splat(0.062), 6, 3, gold, 0.0);
+    }
+
+    // ---- neck, head, hair, circlet and face ----
+    rig.tap(&mut mb, [0.0, 1.50 + bob, 0.44 * lean], [0.0, 1.64 + bob, 0.03 + 0.56 * lean], 0.095, 0.085, skin);
+    let hc = [0.0, 1.72 + bob, 0.03 + 0.62 * lean];
+    let hp = |dx: f32, dy: f32, dz: f32| [hc[0] + dx, hc[1] + dy, hc[2] + dz];
+    rig.ell(&mut mb, hc, 0.185, 0.205, 0.185, skin);
+    rig.ell(&mut mb, hp(0.0, -0.075, 0.035), 0.145, 0.125, 0.155, skin);
+    // hair cap, back mass, side locks and fringe
+    rig.ell(&mut mb, hp(0.0, 0.085, -0.035), 0.20, 0.15, 0.20, hair);
+    rig.ell(&mut mb, hp(0.0, 0.0, -0.095), 0.185, 0.185, 0.13, hair);
     for sx in [-1.0f32, 1.0] {
-        mb.ellipsoid(off(base, sx * 0.33, 1.50 + bob, 0.05), V3::new(0.115, 0.085, 0.12), 7, 4, metal, 0.0);
-        mb.ellipsoid(off(base, sx * 0.40, 1.42 + bob, 0.05), V3::new(0.085, 0.065, 0.10), 6, 3, metal_dark, 0.0);
+        rig.tap(&mut mb, hp(sx * 0.165, 0.045, -0.01), hp(sx * 0.185, -0.17, -0.04), 0.058, 0.028, hair);
+        rig.tap(&mut mb, hp(sx * 0.10, 0.13, 0.135), hp(sx * 0.135, 0.03, 0.175), 0.05, 0.022, hair);
     }
-    // ---- legs and boots ----
-    let (kl, foot_l) = limb(&mut mb, base, r, u, f, -0.16, 0.92 + bob * 0.5, leg_l, 0.125, 0.43, 0.13, pants);
-    let (kr, foot_r) = limb(&mut mb, base, r, u, f, 0.16, 0.92 + bob * 0.5, leg_r, 0.125, 0.43, 0.13, pants);
-    mb.ellipsoid(kl + f * 0.10, V3::new(0.10, 0.10, 0.075), 6, 3, metal, 0.0);
-    mb.ellipsoid(kr + f * 0.10, V3::new(0.10, 0.10, 0.075), 6, 3, metal, 0.0);
-    for foot in [foot_l, foot_r] {
-        mb.box_axes(foot + u * 0.02 + f * 0.06, r * 0.14, u * 0.11, f * 0.21, boot);
-        mb.box_axes(foot + u * 0.12 + f * 0.01, r * 0.145, u * 0.045, f * 0.155, leather);
-        mb.box_axes(foot + u * 0.00 + f * 0.20, r * 0.12, u * 0.07, f * 0.09, metal_dark);
-    }
-    // ---- arms, sleeves, bracers and gloves ----
-    let (jl, hand_l) = limb(&mut mb, base, r, u, f, -0.36, 1.47 + bob, arm_l, 0.105, 0.33, 0.115, tunic_dark);
-    let (jr, hand_r) = limb(&mut mb, base, r, u, f, 0.36, 1.47 + bob, arm_r, 0.105, 0.33, 0.115, tunic_dark);
-    mb.ellipsoid(jl + f * 0.02, V3::new(0.115, 0.09, 0.115), 7, 4, metal, 0.0);
-    mb.ellipsoid(jr + f * 0.02, V3::new(0.115, 0.09, 0.115), 7, 4, metal, 0.0);
-    mb.box_axes(hand_l + u * 0.05, r * 0.105, u * 0.10, f * 0.105, metal);
-    mb.box_axes(hand_r + u * 0.05, r * 0.105, u * 0.10, f * 0.105, metal);
-    mb.ellipsoid(hand_l, V3::splat(0.09), 6, 4, leather, 0.0);
-    mb.ellipsoid(hand_r, V3::splat(0.09), 6, 4, leather, 0.0);
-    // ---- head, hair, circlet and face ----
-    let head_c = off(base, 0.0, 1.74 + bob, 0.03 + lean * 0.45);
-    mb.ellipsoid(head_c, V3::new(0.19, 0.21, 0.19), 9, 6, skin, 0.0);
-    mb.ellipsoid(head_c - u * 0.06 + f * 0.03, V3::new(0.16, 0.13, 0.16), 8, 4, skin, 0.0);
-    // hair cap, back hair, side locks and fringe
-    mb.ellipsoid(head_c + u * 0.09 - f * 0.03, V3::new(0.205, 0.15, 0.205), 9, 4, hair, 0.0);
-    mb.ellipsoid(head_c + u * 0.02 - f * 0.10, V3::new(0.19, 0.17, 0.13), 8, 4, hair, 0.0);
+    rig.lbox(&mut mb, hp(0.0, 0.125, 0.145), 0.16, 0.045, 0.05, 0.0, hair);
+    // circlet and gem
+    rig.lbox(&mut mb, hp(0.0, 0.075, 0.158), 0.165, 0.024, 0.032, 0.0, gold);
     for sx in [-1.0f32, 1.0] {
-        mb.ellipsoid(head_c + r * (sx * 0.17) + u * 0.02 - f * 0.02, V3::new(0.05, 0.13, 0.10), 6, 3, hair, 0.0);
+        rig.lbox(&mut mb, hp(sx * 0.178, 0.075, 0.0), 0.028, 0.024, 0.13, 0.0, gold);
+        // eyes: white, iris and brow
+        rig.lbox(&mut mb, hp(sx * 0.072, 0.008, 0.170), 0.038, 0.030, 0.016, 0.0, [0.95, 0.95, 0.93, 1.0]);
+        rig.lbox(&mut mb, hp(sx * 0.070, 0.006, 0.182), 0.023, 0.026, 0.014, 0.0, [0.18, 0.30, 0.52, 1.0]);
+        rig.lbox(&mut mb, hp(sx * 0.072, 0.062, 0.176), 0.042, 0.010, 0.018, 0.0, hair);
     }
-    mb.box_axes(head_c + u * 0.125 + f * 0.145, r * 0.16, u * 0.045, f * 0.05, hair);
-    // gold circlet with a gem
-    mb.box_axes(head_c + u * 0.082 + f * 0.172, r * 0.165, u * 0.024, f * 0.03, gold);
-    mb.box_axes(head_c + u * 0.082 + r * 0.182, f * 0.13, u * 0.024, r * 0.03, gold);
-    mb.box_axes(head_c + u * 0.082 - r * 0.182, f * 0.13, u * 0.024, r * 0.03, gold);
-    mb.box_axes(head_c + u * 0.082 + f * 0.195, r * 0.032, u * 0.036, f * 0.02, [0.42, 0.85, 1.0, 1.0]);
-    // eyes, brows, nose and mouth
-    for sx in [-1.0f32, 1.0] {
-        mb.box_axes(head_c + r * (sx * 0.072) + f * 0.183 + u * 0.005, r * 0.030, u * 0.032, f * 0.02, [0.12, 0.10, 0.14, 1.0]);
-        mb.box_axes(head_c + r * (sx * 0.072) + f * 0.181 + u * 0.060, r * 0.040, u * 0.010, f * 0.02, hair);
-    }
-    mb.box_axes(head_c + f * 0.19 - u * 0.025, r * 0.022, u * 0.042, f * 0.03, [0.86, 0.70, 0.55, 1.0]);
-    mb.box_axes(head_c + f * 0.178 - u * 0.088, r * 0.055, u * 0.014, f * 0.02, [0.62, 0.36, 0.32, 1.0]);
+    let gm = rig.p(hp(0.0, 0.075, 0.195));
+    mb.box_axes(gm, (r + u).norm() * 0.034, (u - r).norm() * 0.034, f * 0.018, glow_gem);
+    // nose and mouth
+    rig.lbox(&mut mb, hp(0.0, -0.022, 0.188), 0.022, 0.045, 0.028, 0.0, skin_d);
+    rig.lbox(&mut mb, hp(0.0, -0.088, 0.168), 0.052, 0.013, 0.018, 0.0, [0.62, 0.36, 0.32, 1.0]);
     add_mb(out, mb);
 }
 
@@ -1135,90 +1285,231 @@ fn _keep_imports(_: Screen) {}
 
 fn build_goblin(out: &mut Vec<WorldVertex>, pos: V3, yaw: f32, kind: u8, flash: f32, anim: f32, windup: f32) {
     let mut mb = MeshBuilder::new();
-    let base = V3::new(pos.x, pos.y, pos.z);
-    let f = V3::new(yaw.sin(), 0.0, yaw.cos()).norm();
-    let r = V3::new(yaw.cos(), 0.0, -yaw.sin());
-    let u = V3::UP;
+    mb.set_mat(crate::mesh::MAT_CHAR);
     let brute = kind == 1;
     let shaman = kind == 2;
     let s = if brute { 1.42 } else if shaman { 0.92 } else { 1.0 };
+    let rig = Rig::new(pos, yaw, s);
+    let (r, f, u) = (rig.r, rig.f, rig.u);
+    let bulk = if brute { 1.22 } else if shaman { 0.94 } else { 1.0 };
     let phase = anim * 6.4;
-    let swing = phase.sin() * 0.42;
-    let mut arm_r = -swing + if windup > 0.0 { 2.35 } else { 0.15 };
-    let arm_l = swing * 0.7 - 0.15;
-    let leg_l = swing;
-    let leg_r = -swing;
+    // ---- pose ----
+    let sw = phase.sin() * 0.44;
+    let mut leg_l = sw;
+    let mut leg_r = -sw;
+    let mut arm_l = sw * 0.8 + 0.22;
+    let mut arm_r = -sw * 0.8 + 0.28;
+    let mut elbow_l = 0.40;
+    let mut elbow_r = 0.42;
+    let mut lean = 0.20 + (phase * 2.0).sin().abs() * 0.03;
+    let mut bob = (phase * 2.0).sin().abs() * 0.035;
+    let wind = if windup > 0.0 { 1.0 } else { 0.0 };
+    if windup > 0.0 {
+        arm_r = 2.45 + (anim * 40.0).sin() * 0.05;
+        elbow_r = 0.22;
+        arm_l = 0.55;
+        elbow_l = 0.75;
+        lean = 0.02;
+        leg_l = 0.25;
+        leg_r = -0.32;
+        bob = 0.0;
+    }
+    let flex = |a: f32| -> f32 { 0.12 + 0.50 * clamp(-a / 0.44, 0.0, 1.0) };
+
     let dark_skin = if shaman { rgba(0x6E8B45, 1.0) } else if brute { rgba(0x5A6B4C, 1.0) } else { rgba(0x53643B, 1.0) };
     let armor = if shaman { rgba(0x4A2A6A, 1.0) } else if brute { rgba(0x2A3552, 1.0) } else { rgba(0x4A2436, 1.0) };
+    let armor_d = if shaman { rgba(0x33204A, 1.0) } else if brute { rgba(0x1D2539, 1.0) } else { rgba(0x321824, 1.0) };
     let leather = rgba(0x33231A, 1.0);
     let bone = rgba(0xD9CFA6, 1.0);
-    let eye = [1.0, 0.36, 0.22, 1.0];
+    let iron = rgba(0x59606E, 1.0);
+    let iron_d = rgba(0x3C424E, 1.0);
+    let metal = lighten(rgba(0xC8D0DC, 1.0), flash * 0.4);
+    let gold = lighten(rgba(0xE8C040, 1.0), flash * 0.4);
+    let eye = [1.0, 0.38, 0.22, 1.0];
     let skin = lighten(dark_skin, flash * 0.65);
+    let skin_d = lighten([dark_skin[0] * 0.78, dark_skin[1] * 0.78, dark_skin[2] * 0.78, 1.0], flash * 0.5);
     let arm = lighten(armor, flash * 0.65);
+    let arm_d = lighten(armor_d, flash * 0.55);
     let leather = lighten(leather, flash * 0.65);
     let bone = lighten(bone, flash * 0.5);
-    let off = |lx: f32, ly: f32, lz: f32| base + r * (lx * s) + u * (ly * s) + f * (lz * s);
+    let iron = lighten(iron, flash * 0.55);
+    let iron_d = lighten(iron_d, flash * 0.45);
 
-    // legs
-    let (_, foot_l) = limb(&mut mb, base, r, u, f, -0.17 * s, 0.80 * s, leg_l, 0.135 * s, 0.38 * s, 0.14 * s, leather);
-    let (_, foot_r) = limb(&mut mb, base, r, u, f, 0.17 * s, 0.80 * s, leg_r, 0.135 * s, 0.38 * s, 0.14 * s, leather);
-    mb.box_axes(foot_l + u * 0.02 * s + f * 0.06 * s, r * (0.15 * s), u * (0.10 * s), f * (0.22 * s), armor);
-    mb.box_axes(foot_r + u * 0.02 * s + f * 0.06 * s, r * (0.15 * s), u * (0.10 * s), f * (0.22 * s), armor);
-    // belly and chest
+    // ---- legs and clawed feet ----
+    for (sx, hip_a) in [(-1.0f32, leg_l), (1.0, leg_r)] {
+        let hip = [sx * 0.17, 0.70 + bob, 0.0];
+        let knee = rig.seg(&mut mb, hip, hip_a, 0.34, 0.13, 0.11, leather);
+        rig.ell(&mut mb, knee, 0.115, 0.10, 0.115, arm);
+        let ankle = rig.seg(&mut mb, knee, hip_a - flex(hip_a), 0.32, 0.11, 0.09, leather);
+        rig.ell(&mut mb, [ankle[0], 0.045 + bob * 0.3, ankle[2] + 0.07], 0.15, 0.08, 0.21, arm_d);
+        for tx in [-0.07f32, 0.0, 0.07] {
+            rig.tap(&mut mb, [ankle[0] + tx, 0.045, ankle[2] + 0.20], [ankle[0] + tx * 1.3, 0.02, ankle[2] + 0.30], 0.03, 0.008, bone);
+        }
+    }
+
+    // ---- torso, chest and belt ----
+    mb.frustum(rig.p([0.0, 0.70 + bob, 0.02]), 0.27 * bulk, 0.19 * bulk, 0.34 * bulk, 0.22 * bulk, 0.48, 10, yaw, arm);
+    rig.ell(&mut mb, [0.0, 1.14 + bob, 0.10 + 0.25 * lean], 0.30 * bulk, 0.25 * bulk, 0.23 * bulk, arm);
     if brute {
-        mb.ellipsoid(off(0.0, 1.02, 0.02), V3::new(0.38 * s, 0.35 * s, 0.32 * s), 8, 5, armor, 0.0);
+        rig.ell(&mut mb, [0.0, 0.96 + bob, 0.12], 0.37, 0.33, 0.29, arm_d);
+        rig.ell(&mut mb, [0.0, 1.00 + bob, 0.34], 0.23, 0.18, 0.07, iron);
     }
-    mb.box_axes(off(0.0, 1.20, 0.03), r * (0.29 * s), u * (0.32 * s), f * (0.20 * s), arm);
-    mb.box_axes(off(0.0, 0.90, 0.0), r * (0.31 * s), u * (0.055 * s), f * (0.215 * s), leather);
+    mb.frustum(rig.p([0.0, 0.85 + bob, 0.04]), 0.305 * bulk, 0.21 * bulk, 0.295 * bulk, 0.20 * bulk, 0.075, 10, yaw, leather);
+    rig.ell(&mut mb, [0.0, 0.885 + bob, 0.22 * bulk], 0.065, 0.07, 0.04, bone);
+    if shaman {
+        // ragged robe skirt with a gold hem and a bone necklace
+        mb.frustum(rig.p([0.0, 0.02, 0.0]), 0.42, 0.36, 0.28, 0.22, 0.80, 10, yaw, arm);
+        mb.frustum(rig.p([0.0, 0.78, 0.02]), 0.295, 0.235, 0.29, 0.23, 0.045, 10, yaw, bone);
+        for k in 0..5 {
+            let a = -0.6 + k as f32 * 0.30;
+            let p0 = [a * 0.42, 1.28 + bob, 0.21 + 0.04 * (k as f32 % 2.0)];
+            rig.tap(&mut mb, p0, [p0[0], p0[1] - 0.16, p0[2] + 0.02], 0.028, 0.012, bone);
+        }
+        // feather mantle
+        for sx in [-1.0f32, 1.0] {
+            for k in 0..2 {
+                let kf = k as f32;
+                rig.tap(&mut mb, [sx * 0.30, 1.36 + bob, 0.0], [sx * (0.56 + 0.10 * kf), 1.18 - 0.10 * kf + bob, -0.10 - 0.06 * kf], 0.075, 0.012, if k == 0 { bone } else { arm_d });
+            }
+        }
+    }
+    if kind == 0 {
+        // raider: leather chest strap and shoulder guard
+        rig.ell(&mut mb, [-0.36 * bulk, 1.36 + bob, 0.06], 0.15, 0.09, 0.16, leather);
+        for sx in [-0.05f32, 0.05] {
+            rig.tap(&mut mb, [-0.39 + sx, 1.42 + bob, 0.04], [-0.44 + sx * 1.6, 1.60 + bob, 0.02], 0.045, 0.008, bone);
+        }
+    }
     if brute {
-        mb.ellipsoid(off(-0.43, 1.42, 0.0), V3::splat(0.22 * s), 7, 4, skin, 0.0);
-        mb.ellipsoid(off(0.43, 1.42, 0.0), V3::splat(0.22 * s), 7, 4, skin, 0.0);
+        // brute: iron pauldrons with spikes, spiked collar
+        for sx in [-1.0f32, 1.0] {
+            rig.ell(&mut mb, [sx * 0.46, 1.40 + bob, 0.06], 0.23, 0.16, 0.23, iron);
+            rig.ell(&mut mb, [sx * 0.52, 1.30 + bob, 0.06], 0.15, 0.10, 0.17, iron_d);
+            for (dx, dz, h) in [(0.0f32, 0.0f32, 0.30f32), (0.10, -0.10, 0.22), (-0.08, 0.10, 0.20)] {
+                rig.tap(&mut mb, [sx * (0.44 + dx), 1.50 + bob, 0.06 + dz], [sx * (0.50 + dx * 1.5), 1.50 + h + bob, 0.06 + dz], 0.06, 0.008, iron_d);
+            }
+        }
+        rig.ell(&mut mb, [0.0, 1.40 + bob, 0.08], 0.38, 0.08, 0.28, leather);
+        for k in 0..3 {
+            let a = -0.6 + k as f32 * 0.6;
+            rig.tap(&mut mb, [a, 1.44 + bob, 0.10], [a * 1.2, 1.62 + bob, 0.10], 0.038, 0.008, bone);
+        }
     }
-    // arms
-    let (jl, hand_l) = limb(&mut mb, base, r, u, f, -0.35 * s, 1.39 * s, arm_l, 0.105 * s, 0.32 * s, 0.11 * s, arm);
-    let (_, hand_r) = limb(&mut mb, base, r, u, f, 0.35 * s, 1.39 * s, arm_r, 0.105 * s, 0.32 * s, 0.11 * s, arm);
-    let _ = jl;
-    mb.ellipsoid(hand_l, V3::splat(0.10 * s), 5, 3, skin, 0.0);
-    mb.ellipsoid(hand_r, V3::splat(0.10 * s), 5, 3, skin, 0.0);
-    // head
-    let hc = off(0.0, 1.62, 0.10);
-    mb.ellipsoid(hc, V3::new(0.215 * s, 0.20 * s, 0.22 * s), 8, 5, skin, 0.0);
-    // jaw
-    mb.box_axes(off(0.0, 1.53, 0.23), r * (0.15 * s), u * (0.07 * s), f * (0.10 * s), skin);
-    // ears / horns
-    mb.beam(off(-0.16, 1.70, 0.03), off(-0.32, 1.86, -0.03), 0.045 * s, bone);
-    mb.beam(off(0.16, 1.70, 0.03), off(0.32, 1.86, -0.03), 0.045 * s, bone);
-    // tusks: bigger on the brute
-    let tusk = if brute { 0.30 } else { 0.13 };
-    mb.beam(off(-0.10, 1.51, 0.28), off(-0.17, 1.51 + tusk, 0.36 + tusk * 0.4), 0.035 * s, bone);
-    mb.beam(off(0.10, 1.51, 0.28), off(0.17, 1.51 + tusk, 0.36 + tusk * 0.4), 0.035 * s, bone);
-    // glowing eyes
-    mb.box_axes(off(-0.078, 1.65, 0.30), r * (0.028 * s), u * (0.024 * s), f * (0.02 * s), eye);
-    mb.box_axes(off(0.078, 1.65, 0.30), r * (0.028 * s), u * (0.024 * s), f * (0.02 * s), eye);
-    if shaman {
-        // pointed purple hat
-        mb.cone(off(0.0, 1.84, 0.08), 0.25 * s, 0.52 * s, 7, rgba(0x6A2A8A, 1.0));
+
+    // ---- arms ----
+    let mut hands = [[0.0f32; 3]; 2];
+    for (i, (sx, ang, elbow)) in [(-1.0f32, arm_l, elbow_l), (1.0, arm_r, elbow_r)].iter().enumerate() {
+        let sx = *sx;
+        let sh = [sx * 0.36 * bulk, 1.34 + bob, 0.10 + 0.35 * lean];
+        if !brute && kind == 0 && sx > 0.0 {
+            rig.ell(&mut mb, [sh[0], sh[1] + 0.04, sh[2]], 0.13, 0.085, 0.14, leather);
+        }
+        let el = rig.seg(&mut mb, sh, *ang, 0.30, if brute { 0.125 } else { 0.10 }, 0.085, arm);
+        rig.ell(&mut mb, el, 0.10, 0.095, 0.10, arm_d);
+        let wr = rig.seg(&mut mb, el, *ang + *elbow, 0.28, 0.085, 0.07, skin);
+        if brute || shaman {
+            let ew = rig.p(el);
+            let ww = rig.p(wr);
+            mb.taper(ew + (ww - ew) * 0.35, ww, 0.098, 0.085, 7, if shaman { leather } else { iron_d });
+        }
+        rig.ell(&mut mb, wr, 0.095, 0.09, 0.095, skin);
+        hands[i] = wr;
     }
-    if shaman {
-        // gnarled staff with a purple orb
-        let top = hand_r + u * 1.35 * s + f * 0.10 * s;
-        mb.beam(hand_r - u * 0.55 * s, top, 0.042 * s, rgba(0x4A3524, 1.0));
-        mb.ellipsoid(top + u * 0.10 * s, V3::splat(0.13 * s), 6, 4, rgba(0x8E58D8, 1.0), 0.0);
+    let hand_l = rig.p(hands[0]);
+    let hand_r = rig.p(hands[1]);
+
+    // ---- head: jutting jaw, pointed ears, brow, glowing eyes, tusks ----
+    let hc = [0.0, 1.55 + bob, 0.20 + 0.50 * lean];
+    let hp = |dx: f32, dy: f32, dz: f32| [hc[0] + dx, hc[1] + dy, hc[2] + dz];
+    rig.tap(&mut mb, [0.0, 1.26 + bob, 0.10 + 0.3 * lean], [hc[0], hc[1] - 0.12, hc[2] - 0.08], 0.14, 0.12, skin);
+    rig.ell(&mut mb, hc, 0.215, 0.195, 0.22, skin);
+    rig.lbox(&mut mb, hp(0.0, -0.095, 0.125), 0.155, 0.065, 0.10, 0.0, skin_d);
+    rig.lbox(&mut mb, hp(0.0, 0.078, 0.155), 0.19, 0.038, 0.075, 0.0, skin_d);
+    for sx in [-1.0f32, 1.0] {
+        rig.tap(&mut mb, hp(sx * 0.17, 0.03, -0.02), hp(sx * 0.47, 0.21, -0.10), 0.075, 0.012, skin);
+        rig.tap(&mut mb, hp(sx * 0.19, 0.04, 0.0), hp(sx * 0.42, 0.18, -0.08), 0.036, 0.008, skin_d);
+        rig.lbox(&mut mb, hp(sx * 0.08, 0.012, 0.205), 0.036, 0.026, 0.020, 0.0, eye);
+        rig.lbox(&mut mb, hp(sx * 0.075, 0.012, 0.218), 0.016, 0.014, 0.012, 0.0, [1.0, 0.88, 0.62, 1.0]);
+        rig.lbox(&mut mb, hp(sx * 0.075, 0.062, 0.192), 0.055, 0.022, 0.035, 0.0, skin_d);
+    }
+    rig.ell(&mut mb, hp(0.0, -0.02, 0.235), 0.05, 0.042, 0.06, skin_d);
+    let tk = if brute { 0.30 } else { 0.13 };
+    for sx in [-1.0f32, 1.0] {
+        rig.tap(&mut mb, hp(sx * 0.10, -0.075, 0.19), hp(sx * 0.17, -0.075 + tk, 0.28 + tk * 0.4), 0.042, 0.010, bone);
+    }
+    if kind == 0 {
+        // raider: dark leather hood
+        rig.ell(&mut mb, hp(0.0, 0.10, 0.0), 0.24, 0.16, 0.245, leather);
+        rig.ell(&mut mb, hp(0.0, 0.02, -0.12), 0.21, 0.18, 0.14, leather);
+        rig.lbox(&mut mb, hp(0.0, 0.065, 0.215), 0.17, 0.03, 0.03, 0.0, arm_d);
+    } else if brute {
+        // brute: iron helm, horns and nose guard
+        rig.ell(&mut mb, hp(0.0, 0.115, 0.01), 0.235, 0.15, 0.235, iron);
+        rig.lbox(&mut mb, hp(0.0, 0.0, 0.215), 0.03, 0.13, 0.03, 0.0, iron_d);
+        for sx in [-1.0f32, 1.0] {
+            rig.tap(&mut mb, hp(sx * 0.18, 0.10, 0.0), hp(sx * 0.40, 0.40, 0.06), 0.08, 0.016, iron_d);
+            rig.tap(&mut mb, hp(sx * 0.34, 0.32, 0.05), hp(sx * 0.44, 0.52, 0.14), 0.05, 0.010, bone);
+        }
     } else {
-        // club or cleaver in the right hand
-        let club_dir = if windup > 0.0 {
+        // shaman: wide brimmed pointed hat with a gold band and feathers
+        mb.frustum(rig.p(hp(0.0, 0.16, 0.0)), 0.43, 0.43, 0.36, 0.36, 0.06, 10, yaw, arm_d);
+        mb.frustum(rig.p(hp(0.0, 0.20, 0.0)), 0.33, 0.33, 0.03, 0.03, 0.62, 8, yaw, arm);
+        mb.frustum(rig.p(hp(0.0, 0.22, 0.0)), 0.345, 0.345, 0.30, 0.30, 0.085, 10, yaw, bone);
+        rig.tap(&mut mb, hp(-0.30, 0.24, 0.0), hp(-0.62, 0.62, -0.06), 0.06, 0.010, bone);
+        rig.tap(&mut mb, hp(0.30, 0.24, 0.0), hp(0.62, 0.62, -0.06), 0.06, 0.010, bone);
+    }
+
+    // ---- weapons ----
+    if shaman {
+        // gnarled staff with a purple orb in bone prongs
+        let base_p = hand_r - u * 0.95 + f * 0.05;
+        let top = hand_r + u * 1.15 + f * 0.16 + r * 0.04;
+        mb.taper(base_p, top, 0.048, 0.040, 6, leather);
+        mb.taper(top, top + u * 0.10, 0.06, 0.05, 6, bone);
+        for k in 0..3 {
+            let a = k as f32 * 2.094 + anim;
+            let d = r * a.cos() + f * a.sin();
+            mb.taper(top + u * 0.12, top + u * 0.30 + d * 0.13, 0.03, 0.008, 5, bone);
+        }
+        mb.ellipsoid(top + u * 0.25, V3::splat(0.125), 7, 5, lighten(rgba(0x8E58D8, 1.0), flash * 0.5), 0.0);
+    } else {
+        // club or cleaver follows the right hand swing; the windup raises it overhead
+        let dir = if windup > 0.0 {
             (u * 0.85 - f * 0.35 + r * 0.25).norm()
         } else {
-            (u * 0.35 + f * 0.85 + r * 0.25).norm()
+            (u * 0.52 + f * 0.58 + r * 0.62).norm()
         };
-        let c0 = hand_r - club_dir * (0.25 * s);
-        let c1 = hand_r + club_dir * (if brute { 1.05 } else { 0.85 } * s);
-        mb.beam(c0, c1, (if brute { 0.075 } else { 0.05 }) * s, leather);
+        let len = (if brute { 1.05 } else { 0.88 }) * s;
+        let side = dir.cross(r).norm();
         if brute {
-            mb.ellipsoid(c1, V3::new(0.23 * s, 0.27 * s, 0.23 * s), 7, 4, rgba(0x57525C, 1.0), 0.0);
-            mb.beam(c1 - u * 0.16 * s, c1 + u * 0.16 * s, 0.05 * s, rgba(0x8E8896, 1.0));
+            mb.taper(hand_r - dir * (0.20 * s), hand_r + dir * (len * 0.80), 0.055 * s, 0.10 * s, 7, leather);
+            let head_c = hand_r + dir * (len * 0.88);
+            mb.ellipsoid(head_c, V3::new(0.24 * s, 0.27 * s, 0.24 * s), 7, 5, iron, 0.0);
+            mb.taper(hand_r + dir * (len * 0.74), hand_r + dir * (len * 0.80), 0.13 * s, 0.14 * s, 7, iron_d);
+            for k in 0..4 {
+                let a = k as f32 * 1.571 + 0.5;
+                let off = (r * a.cos() + side * a.sin()) * 0.22 * s;
+                mb.taper(head_c + off * 0.8, head_c + off * 1.55, 0.055 * s, 0.012 * s, 5, iron_d);
+            }
         } else {
-            mb.box_axes(c1, r * (0.18 * s), club_dir * (0.22 * s), club_dir.cross(r).norm() * (0.05 * s), rgba(0x8D8B92, 1.0));
+            // raider cleaver: grip, bone guard and a broad steel blade
+            mb.taper(hand_r - dir * (0.14 * s), hand_r + dir * (0.10 * s), 0.042 * s, 0.046 * s, 6, leather);
+            mb.box_axes(hand_r + dir * (0.12 * s), r * (0.15 * s), dir * (0.03 * s), side * (0.05 * s), bone);
+            let bc = hand_r + dir * (0.46 * s);
+            mb.box_axes(bc, r * (0.032 * s), dir * (0.33 * s), side * (0.15 * s), iron);
+            mb.box_axes(bc + side * (0.13 * s), r * (0.036 * s), dir * (0.31 * s), side * (0.035 * s), iron_d);
+            mb.ellipsoid(hand_r + dir * (0.46 * s) + side * (0.15 * s), V3::splat(0.035 * s), 5, 3, metal, 0.0);
+        }
+        // raider: round wooden shield on the left arm
+        if kind == 0 {
+            let sc = hand_l + u * 0.06 + f * 0.10 - r * 0.08;
+            let n = (f * 0.92 - r * 0.38).norm();
+            let up2 = u;
+            let side2 = n.cross(up2).norm();
+            mb.ellipsoid(sc - n * 0.03, V3::new(0.27 * s, 0.29 * s, 0.04 * s), 8, 4, iron_d, 0.0);
+            mb.ellipsoid(sc, V3::new(0.24 * s, 0.26 * s, 0.05 * s), 8, 4, rgba(0x5A3A20, 1.0), yaw);
+            mb.ellipsoid(sc + n * 0.05, V3::new(0.07 * s, 0.07 * s, 0.045 * s), 6, 4, gold, 0.0);
+            let _ = (side2, wind);
         }
     }
     add_mb(out, mb);
@@ -1226,344 +1517,602 @@ fn build_goblin(out: &mut Vec<WorldVertex>, pos: V3, yaw: f32, kind: u8, flash: 
 
 fn build_wisp(out: &mut Vec<WorldVertex>, pos: V3, phase: f32, flash: f32, aggro: bool) {
     let mut mb = MeshBuilder::new();
-    let c = pos;
-    let core = lighten(rgba(0x2A1550, 1.0), flash * 0.7);
-    mb.ellipsoid(c, V3::new(0.46, 0.46, 0.46), 10, 6, core, 0.0);
-    mb.ellipsoid(c, V3::new(0.28, 0.28, 0.28), 8, 5, lighten(rgba(0x8E58D8, 1.0), flash * 0.5), 0.0);
-    // eyes
-    let f = V3::new(phase.cos() * 0.35, 0.0, phase.sin() * 0.35);
-    let ec = c + f + V3::new(0.0, 0.05, 0.0);
-    let right = V3::new(1.0, 0.0, 0.0);
-    mb.box_axes(ec - right * 0.11 + V3::new(0.0, 0.0, 0.3), right * 0.045, V3::UP * 0.035, V3::new(0.0, 0.0, 0.035), [1.0, 0.42, 0.3, 1.0]);
-    mb.box_axes(ec + right * 0.11 + V3::new(0.0, 0.0, 0.3), right * 0.045, V3::UP * 0.035, V3::new(0.0, 0.0, 0.035), [1.0, 0.42, 0.3, 1.0]);
+    mb.set_mat(crate::mesh::MAT_CHAR);
+    let rig = Rig::new(pos, phase, 1.0);
+    let bob = (phase * 2.0).sin() * 0.06;
+    let deep = lighten(rgba(0x3C1F6E, 1.0), flash * 0.5);
+    let mid = lighten(rgba(0x7846CC, 1.0), flash * 0.5);
+    let bright = lighten(rgba(0xC490FF, 1.0), flash * 0.4);
+    let eye = [1.0, 0.62, 0.34, 1.0];
+    // trailing ghost tail
+    for k in 0..3 {
+        let kf = k as f32;
+        let sway = (phase * 2.4 + kf * 1.3).sin() * 0.10;
+        rig.tap(&mut mb, [sway * 0.4, -0.30 + bob, -0.02], [sway * (1.2 + kf * 0.4), -0.66 - kf * 0.10 + bob, -0.08 - kf * 0.05], 0.13 - 0.025 * kf, 0.02, if k == 1 { mid } else { deep });
+    }
+    // robe-like body that widens to the shoulders
+    mb.frustum(rig.p([0.0, -0.38 + bob, 0.0]), 0.07, 0.07, 0.35, 0.32, 0.56, 9, phase, deep);
+    rig.ell(&mut mb, [0.0, 0.17 + bob, 0.0], 0.35, 0.33, 0.32, deep);
+    rig.ell(&mut mb, [0.0, 0.12 + bob, 0.03], 0.245, 0.24, 0.225, mid);
+    rig.ell(&mut mb, [0.0, 0.16 + bob, 0.12], 0.15, 0.15, 0.15, bright);
+    // cowl
+    rig.ell(&mut mb, [0.0, 0.31 + bob, -0.03], 0.29, 0.19, 0.29, deep);
+    rig.ell(&mut mb, [0.0, 0.37 + bob, -0.14], 0.20, 0.13, 0.16, deep);
+    // eyes under the cowl
+    for sx in [-1.0f32, 1.0] {
+        rig.lbox(&mut mb, [sx * 0.12, 0.11 + bob, 0.265], 0.058, 0.052, 0.034, 0.0, eye);
+        rig.lbox(&mut mb, [sx * 0.115, 0.11 + bob, 0.288], 0.028, 0.028, 0.018, 0.0, [1.0, 0.92, 0.74, 1.0]);
+    }
+    // reaching arms and clawed hands
+    let reach = if aggro { 0.26 } else { 0.06 };
+    for sx in [-1.0f32, 1.0] {
+        let sh = [sx * 0.30, 0.22 + bob, 0.05];
+        let hd = [sx * (0.52 + reach * 0.5), 0.0 + bob + (if aggro { 0.10 } else { 0.0 }), 0.30 + reach];
+        rig.tap(&mut mb, sh, hd, 0.11, 0.055, deep);
+        rig.ell(&mut mb, hd, 0.085, 0.075, 0.09, mid);
+        for k in 0..3 {
+            let a = -0.35 + k as f32 * 0.35;
+            rig.tap(&mut mb, hd, [hd[0] + sx * 0.03 + a * 0.05, hd[1] - 0.03, hd[2] + 0.14 + a * 0.04], 0.028, 0.008, bright);
+        }
+    }
+    // crystal crown shards
+    for k in 0..3 {
+        let a = k as f32 * 2.094 + phase * 0.4;
+        let bx = a.cos() * 0.15;
+        let bz = a.sin() * 0.15 - 0.02;
+        rig.tap(&mut mb, [bx, 0.40 + bob, bz], [bx * 1.3, 0.64 + bob + 0.03 * (k % 2) as f32, bz * 1.3], 0.055, 0.010, lighten(rgba(0xC8A0FF, 1.0), flash * 0.3));
+    }
     add_mb(out, mb);
     // orbiting shards
     for k in 0..3 {
         let a = phase * (if aggro { 2.4 } else { 1.2 }) + k as f32 * 2.094;
-        let p = c + V3::new(a.cos() * 0.80, (a * 1.3).sin() * 0.30, a.sin() * 0.80);
+        let p = pos + V3::new(a.cos() * 0.80, (a * 1.3).sin() * 0.30, a.sin() * 0.80);
         add_octahedron(out, p, 0.12, 0.18, 0.12, [0.72, 0.48, 1.0, 0.95]);
     }
 }
 
 fn build_npc(out: &mut Vec<WorldVertex>, pos: V3, yaw: f32, time: f32, marker: bool) {
     let mut mb = MeshBuilder::new();
-    let base = pos;
-    let f = V3::new(yaw.sin(), 0.0, yaw.cos());
-    let r = V3::new(yaw.cos(), 0.0, -yaw.sin());
-    let u = V3::UP;
+    mb.set_mat(crate::mesh::MAT_CHAR);
+    let rig = Rig::new(pos, yaw, 1.0);
+    let (r, f, u) = (rig.r, rig.f, rig.u);
+    let breathe = (time * 1.3).sin() * 0.012;
     let robe = rgba(0x443575, 1.0);
     let robe_dark = rgba(0x2C2352, 1.0);
     let trim = rgba(0xE4B95A, 1.0);
     let skin = rgba(0xE3B58B, 1.0);
     let beard = rgba(0xECE8E0, 1.0);
-    mb.cone(base, 0.44, 1.18, 9, robe);
-    mb.ellipsoid(base + u * 1.22, V3::new(0.31, 0.36, 0.24), 8, 5, robe_dark, 0.0);
-    mb.box_axes(base + u * 1.00 + f * 0.02, r * 0.40, u * 0.055, f * 0.27, trim);
-    // arms folded in front
-    mb.beam(base + r * 0.30 + u * 1.36, base + f * 0.24 + r * 0.08 + u * 1.18, 0.10, robe_dark);
-    mb.beam(base - r * 0.30 + u * 1.36, base + f * 0.24 - r * 0.08 + u * 1.18, 0.10, robe_dark);
+    // robe with a soft flare, trim band and mantle
+    mb.frustum(pos, 0.46, 0.42, 0.27, 0.24, 1.15, 12, yaw, robe);
+    mb.frustum(pos + u * 0.96, 0.30, 0.27, 0.295, 0.265, 0.06, 12, yaw, trim);
+    rig.ell(&mut mb, [0.0, 1.22 + breathe, 0.0], 0.31, 0.34, 0.25, robe_dark);
+    rig.ell(&mut mb, [0.0, 1.40 + breathe, 0.0], 0.36, 0.11, 0.28, robe);
+    // folded arms with wide sleeves
+    for sx in [-1.0f32, 1.0] {
+        rig.tap(&mut mb, [sx * 0.30, 1.36 + breathe, 0.02], [sx * 0.06, 1.17 + breathe, 0.26], 0.115, 0.095, robe_dark);
+        rig.ell(&mut mb, [sx * 0.04, 1.16 + breathe, 0.29], 0.075, 0.07, 0.075, skin);
+    }
     // head, hood, beard
-    let hc = base + u * 1.76 + f * 0.03;
-    mb.ellipsoid(hc, V3::new(0.185, 0.21, 0.19), 8, 5, skin, 0.0);
-    mb.ellipsoid(hc + u * 0.11 - f * 0.05, V3::new(0.235, 0.17, 0.23), 8, 4, robe, 0.0);
-    mb.ellipsoid(hc + u * -0.20 + f * 0.10, V3::new(0.15, 0.25, 0.12), 7, 4, beard, 0.0);
-    mb.box_axes(hc - r * 0.07 + f * 0.18 + u * 0.02, r * 0.025, u * 0.022, f * 0.018, [0.12, 0.10, 0.14, 1.0]);
-    mb.box_axes(hc + r * 0.07 + f * 0.18 + u * 0.02, r * 0.025, u * 0.022, f * 0.018, [0.12, 0.10, 0.14, 1.0]);
-    // staff
-    let sp = base + r * 0.46 + f * 0.18;
-    let stop = sp + u * 2.2 + r * 0.05;
-    mb.beam(sp, stop, 0.042, rgba(0x5B3E28, 1.0));
+    let hc = [0.0, 1.76 + breathe, 0.03];
+    rig.ell(&mut mb, hc, 0.185, 0.21, 0.19, skin);
+    rig.ell(&mut mb, [0.0, 1.87 + breathe, -0.05], 0.235, 0.17, 0.23, robe);
+    rig.ell(&mut mb, [0.0, 2.00 + breathe, -0.10], 0.15, 0.13, 0.14, robe);
+    rig.ell(&mut mb, [0.0, 1.55 + breathe, 0.13], 0.15, 0.24, 0.12, beard);
+    rig.tap(&mut mb, [0.0, 1.42 + breathe, 0.13], [0.0, 1.20 + breathe, 0.17], 0.09, 0.02, beard);
+    for sx in [-1.0f32, 1.0] {
+        rig.lbox(&mut mb, [sx * 0.07, 1.78 + breathe, 0.185], 0.026, 0.022, 0.02, 0.0, [0.12, 0.10, 0.14, 1.0]);
+        rig.lbox(&mut mb, [sx * 0.07, 1.835 + breathe, 0.175], 0.045, 0.014, 0.02, 0.0, beard);
+    }
+    rig.lbox(&mut mb, [0.0, 1.74 + breathe, 0.19], 0.022, 0.03, 0.03, 0.0, [0.80, 0.62, 0.48, 1.0]);
+    // staff with a crystal in a gold cage
+    let sp = rig.p([0.48, 0.0, 0.18]);
+    let stop = sp + u * 2.25 + r * 0.06;
+    mb.taper(sp, stop, 0.05, 0.04, 7, rgba(0x5B3E28, 1.0));
+    mb.taper(stop, stop + u * 0.10, 0.075, 0.05, 7, trim);
     add_mb(out, mb);
-    add_octahedron(out, stop + u * 0.16, 0.12, 0.22, 0.12, [1.0, 0.86, 0.48, 1.0]);
+    add_octahedron(out, stop + u * 0.26, 0.12, 0.22, 0.12, trim);
+    add_octahedron(out, stop + u * 0.26, 0.055, 0.12, 0.055, [1.0, 1.0, 0.86, 1.0]);
     if marker {
-        let p = base + u * (2.55 + (time * 2.2).sin() * 0.10) + r * 0.0;
+        let p = pos + u * (2.85 + (time * 2.2).sin() * 0.10) + f * 0.0;
         add_octahedron(out, p, 0.15, 0.30, 0.15, [1.0, 0.82, 0.30, 1.0]);
         add_octahedron(out, p, 0.065, 0.14, 0.065, [1.0, 1.0, 0.86, 1.0]);
     }
 }
 
-/// Wild mobs from the HTML SPECIES registry, built from simple low-poly parts per body plan.
+/// Wild mobs from the HTML SPECIES registry, built from low-poly parts per body plan with a shared
+/// walk / swim / flap cycle, layered bodies and accent colours.
 fn build_mob(out: &mut Vec<WorldVertex>, m: &mobs::Mob, flash: f32, scale: f32) {
     let sp = m.sp();
     let mut mb = MeshBuilder::new();
-    let base = m.pos;
-    let f = V3::new(m.yaw.sin(), 0.0, m.yaw.cos());
-    let r = V3::new(m.yaw.cos(), 0.0, -m.yaw.sin());
-    let u = V3::UP;
+    let rig = Rig::new(m.pos, m.yaw, scale);
+    let ph = m.phase;
+    let moving = m.alive && m.st != mobs::ST_WANDER;
     let c1 = lighten([sp.c1[0], sp.c1[1], sp.c1[2], 1.0], flash * 0.6);
     let c2 = lighten([sp.c2[0], sp.c2[1], sp.c2[2], 1.0], flash * 0.6);
     let dk = lighten([sp.c1[0] * 0.55, sp.c1[1] * 0.55, sp.c1[2] * 0.55, 1.0], flash * 0.4);
-    let eye = [0.03, 0.03, 0.03, 1.0];
-    let sc = scale;
-    let ph = m.phase;
-    let off = |lx: f32, ly: f32, lz: f32| base + r * (lx * sc) + u * (ly * sc) + f * (lz * sc);
-    let ell = |mb: &mut MeshBuilder, lx: f32, ly: f32, lz: f32, rx: f32, ry: f32, rz: f32, col: [f32; 4]| {
-        mb.ellipsoid(off(lx, ly, lz), V3::new(rx * sc, ry * sc, rz * sc), 7, 4, col, m.yaw);
-    };
+    let eye = if sp.beh == mobs::AGGRO { [1.0, 0.62, 0.22, 1.0] } else { [0.04, 0.04, 0.05, 1.0] };
+    let breathe = (ph * 1.8).sin();
     match sp.plan {
         "quad" => {
-            let l = if sp.long { 1.15 } else { 1.0 };
-            let fat = if sp.fat { 1.25 } else { 1.0 };
-            ell(&mut mb, 0.0, 0.72 * l, 0.0, 0.41 * fat, 0.39 * fat, 0.75 * l * if sp.lizard { 1.2 } else { 1.0 }, c1);
+            let l = if sp.long { 1.18 } else { 1.0 };
+            let fat = if sp.fat { 1.22 } else { 1.0 };
+            let lz = if sp.lizard { 1.18 } else { 1.0 };
+            let bob = if moving { (ph * 16.0).sin().abs() * 0.022 } else { breathe * 0.010 };
+            let hb = if moving { (ph * 8.0 + 0.8).sin() * 0.03 } else { (ph * 1.3).sin() * 0.012 };
+            let step = if moving { ph * 8.0 } else { 0.0 };
+            let top = 0.74 * l + bob;
+            // barrel, chest, haunch and pale belly
+            rig.ell(&mut mb, [0.0, top, 0.0], 0.39 * fat, 0.37 * fat, 0.60 * l * lz, c1);
+            rig.ell(&mut mb, [0.0, top, 0.40 * l * lz], 0.33 * fat, 0.34 * fat, 0.34 * l * lz, c1);
+            rig.ell(&mut mb, [0.0, top + 0.02, -0.40 * l * lz], 0.36 * fat, 0.36 * fat, 0.34 * l * lz, c1);
+            rig.ell(&mut mb, [0.0, top - 0.15, 0.02], 0.29 * fat, 0.24 * fat, 0.48 * l * lz, c2);
             if sp.fluff {
-                for i in 0..7 {
-                    let a = i as f32 * 0.9;
-                    ell(&mut mb, a.cos() * 0.3, 0.8 + (i as f32 * 2.0).sin() * 0.12, (i as f32 * 1.7).sin() * 0.5, 0.24, 0.24, 0.24, lighten(c1, 0.06));
+                for i in 0..10 {
+                    let a = i as f32 * 2.1;
+                    let fx = (a.cos() * 0.30 * fat).clamp(-0.34, 0.34);
+                    let fz = ((i as f32 / 9.0) - 0.5) * 1.05 * l;
+                    rig.ell(&mut mb, [fx, top + 0.22 + (a * 1.7).sin() * 0.06, fz], 0.25, 0.22, 0.24, lighten(c1, 0.04 + 0.03 * (i % 2) as f32));
+                }
+                rig.ell(&mut mb, [0.0, top + 0.26, 0.0], 0.36, 0.22, 0.55, lighten(c1, 0.03));
+            }
+            if sp.lizard {
+                for i in 0..5 {
+                    let z = 0.42 - i as f32 * 0.24;
+                    rig.tap(&mut mb, [0.0, top + 0.30, z], [0.0, top + 0.44 - i as f32 * 0.02, z - 0.10], 0.055, 0.008, c2);
                 }
             }
-            ell(&mut mb, 0.0, 0.96 * l, 0.8, 0.25, 0.26, 0.30, c1);
-            ell(&mut mb, 0.0, 0.88 * l, 1.1, 0.13, 0.12, 0.19, c2);
+            // neck and head
+            let hc = [0.0, 1.02 * l + bob + hb, 0.92 * l * lz];
+            rig.tap(&mut mb, [0.0, top + 0.16, 0.52 * l * lz], [hc[0], hc[1] - 0.06, hc[2] - 0.10], 0.21 * fat, 0.15, c1);
+            let hw = 0.235 * fat.min(1.12);
+            rig.ell(&mut mb, hc, hw, 0.235, 0.26 * l, c1);
+            let sn = if sp.lizard { 0.38 } else { 0.30 };
+            rig.ell(&mut mb, [0.0, hc[1] - 0.075 * l, hc[2] + sn * lz], 0.13 * fat.min(1.1), 0.11, 0.19 * lz, if sp.lizard { c1 } else { c2 });
             if !sp.lizard {
-                ell(&mut mb, 0.0, 0.96 * l, 1.24, 0.07, 0.07, 0.07, dk);
+                rig.ell(&mut mb, [0.0, hc[1] - 0.055 * l, hc[2] + (sn + 0.16) * lz], 0.065, 0.06, 0.06, dk);
             }
-            ell(&mut mb, 0.13, 1.03 * l, 0.98, 0.045, 0.045, 0.045, eye);
-            ell(&mut mb, -0.13, 1.03 * l, 0.98, 0.045, 0.045, 0.045, eye);
-            if sp.ears > 0 {
-                let h = if sp.ears == 2 { 0.42 } else { 0.24 };
+            for sx in [-1.0f32, 1.0] {
+                rig.ell(&mut mb, [sx * 0.135 * fat.min(1.1), hc[1] + 0.055 * l, hc[2] + 0.15 * lz], 0.045, 0.045, 0.045, eye);
+                rig.ell(&mut mb, [sx * 0.14, hc[1] + 0.115 * l, hc[2] + 0.12 * lz], 0.06, 0.03, 0.05, dk);
+            }
+            // ears
+            if sp.ears == 2 {
                 for sx in [-1.0f32, 1.0] {
-                    mb.beam(off(sx * 0.14, 1.12 * l, 0.72), off(sx * (0.14 + h * 0.25), 1.2 * l + h, 0.72), 0.075 * sc, c1);
+                    rig.tap(&mut mb, [sx * 0.11, hc[1] + 0.16 * l, hc[2] - 0.03], [sx * 0.16, hc[1] + 0.62 * l, hc[2] - 0.10], 0.07, 0.02, c1);
+                    rig.tap(&mut mb, [sx * 0.105, hc[1] + 0.20 * l, hc[2] + 0.015], [sx * 0.145, hc[1] + 0.52 * l, hc[2] - 0.055], 0.035, 0.01, c2);
+                }
+            } else if sp.ears > 0 {
+                for sx in [-1.0f32, 1.0] {
+                    let tip = if sp.long || sp.horn == 1 || sp.name.contains("Wolf") || sp.name.contains("Fox") { 0.34 } else { 0.24 };
+                    rig.tap(&mut mb, [sx * 0.13, hc[1] + 0.17 * l, hc[2] - 0.04], [sx * (0.13 + tip * 0.35), hc[1] + 0.17 * l + tip, hc[2] - 0.07], 0.075, 0.012, c1);
+                    rig.tap(&mut mb, [sx * 0.13, hc[1] + 0.20 * l, hc[2] + 0.0], [sx * (0.13 + tip * 0.25), hc[1] + 0.17 * l + tip * 0.78, hc[2] - 0.035], 0.035, 0.008, c2);
                 }
             }
+            // horns and antlers
             match sp.horn {
                 1 => {
                     for sx in [-1.0f32, 1.0] {
-                        mb.beam(off(sx * 0.1, 1.2 * l, 0.72), off(sx * 0.3, 1.55 * l, 0.72), 0.045 * sc, c2);
-                        mb.beam(off(sx * 0.3, 1.55 * l, 0.72), off(sx * 0.1, 1.82 * l, 0.72), 0.035 * sc, c2);
+                        let a0 = [sx * 0.11, hc[1] + 0.18 * l, hc[2] - 0.05];
+                        let a1 = [sx * 0.28, hc[1] + 0.52 * l, hc[2] - 0.14];
+                        let a2 = [sx * 0.26, hc[1] + 0.82 * l, hc[2] - 0.02];
+                        rig.tap(&mut mb, a0, a1, 0.045, 0.03, c2);
+                        rig.tap(&mut mb, a1, a2, 0.032, 0.012, c2);
+                        rig.tap(&mut mb, a1, [sx * 0.46, hc[1] + 0.66 * l, hc[2] - 0.10], 0.026, 0.010, c2);
+                        rig.tap(&mut mb, a2, [sx * 0.36, hc[1] + 0.96 * l, hc[2] + 0.06], 0.022, 0.008, c2);
+                    }
+                }
+                2 | 3 | 5 => {
+                    let up = if sp.horn == 3 { 0.56 } else if sp.horn == 5 { 0.40 } else { 0.42 };
+                    let curl = if sp.horn == 5 { 0.42 } else { 0.16 };
+                    for sx in [-1.0f32, 1.0] {
+                        let a0 = [sx * 0.12, hc[1] + 0.17 * l, hc[2] - 0.02];
+                        let a1 = [sx * 0.30, hc[1] + 0.17 * l + up * 0.55, hc[2] - 0.16];
+                        let a2 = [sx * 0.34, hc[1] + 0.17 * l + up, hc[2] - 0.02 + curl];
+                        rig.tap(&mut mb, a0, a1, 0.075, 0.055, c2);
+                        rig.tap(&mut mb, a1, a2, 0.055, 0.016, c2);
                     }
                 }
                 4 => {
-                    mb.beam(off(0.0, 1.15 * l, 1.05), off(0.0, 1.5 * l, 1.35), 0.10 * sc, c2);
-                }
-                2 | 3 | 5 => {
-                    for sx in [-1.0f32, 1.0] {
-                        mb.beam(off(sx * 0.12, 1.2 * l, 0.75), off(sx * 0.3, 1.68 * l, 0.75), 0.06 * sc, c2);
-                    }
+                    rig.tap(&mut mb, [0.0, hc[1] + 0.14 * l, hc[2] + 0.10], [0.0, hc[1] + 0.46 * l, hc[2] + 0.42], 0.13, 0.02, c2);
+                    rig.tap(&mut mb, [0.0, hc[1] + 0.12 * l, hc[2] + 0.06], [0.0, hc[1] + 0.24 * l, hc[2] + 0.22], 0.13, 0.09, dk);
                 }
                 _ => {}
             }
             if sp.tusk {
                 for sx in [-1.0f32, 1.0] {
-                    mb.beam(off(sx * 0.1, 0.84 * l, 1.1), off(sx * 0.16, 1.06 * l, 1.3), 0.035 * sc, c2);
+                    rig.tap(&mut mb, [sx * 0.09, hc[1] - 0.10 * l, hc[2] + sn * lz - 0.02], [sx * 0.17, hc[1] + 0.12 * l, hc[2] + (sn + 0.16) * lz], 0.036, 0.008, [0.94, 0.90, 0.78, 1.0]);
                 }
             }
-            for (lx, lz) in [(-0.28f32, 0.5f32), (0.28, 0.5), (-0.28, -0.5), (0.28, -0.5)] {
-                let gait = if m.alive && m.st != mobs::ST_WANDER { (ph * 8.0 + lx * 4.0).sin() * 0.08 } else { 0.0 };
-                mb.beam(off(lx, 0.5 * l, lz), off(lx + gait, 0.02, lz + gait * 0.5), 0.085 * sc, dk);
+            // four jointed legs with a diagonal gait
+            let leg_h = 0.72 * l;
+            let pi = std::f32::consts::PI;
+            for (sx, lz_pos, ph0) in [(-1.0f32, 0.42f32, 0.0f32), (1.0, 0.42, pi), (-1.0, -0.44, pi), (1.0, -0.44, 0.0)] {
+                let front = lz_pos > 0.0;
+                let a = if moving { (step + ph0).sin() * 0.42 } else { 0.0 };
+                let fl = 0.10 + 0.55 * clamp(-a / 0.42, 0.0, 1.0);
+                let hip = [sx * 0.24 * fat, leg_h + bob, lz_pos * l];
+                let r_up = (if front { 0.10 } else { 0.125 }) * fat;
+                let knee = rig.seg(&mut mb, hip, a, 0.33 * l, r_up, r_up * 0.78, c1);
+                let ankle = rig.seg(&mut mb, knee, a - fl, 0.31 * l, r_up * 0.78, r_up * 0.62, c1);
+                rig.ell(&mut mb, [ankle[0], ankle[1] - 0.045, ankle[2] + 0.035], r_up * 1.05, 0.065, r_up * 1.3, dk);
             }
+            // tail: three tapering segments with a wave
             if sp.tail > 0.0 {
                 let tl = sp.tail;
-                mb.beam(off(0.0, 0.72 * l, -0.62), off(0.0, 0.72 * l + if sp.lizard { 0.08 } else { 0.3 * tl }, -0.68 - tl * 0.8), 0.10 * sc, if sp.lizard { c1 } else { c2 });
+                let wag = if moving { (ph * 5.0).sin() * 0.20 } else { (ph * 1.2).sin() * 0.08 };
+                let rise = if sp.lizard { 0.05 } else if tl > 0.5 { 0.62 } else { 0.42 };
+                let seg_l = 0.30 * tl;
+                let r0 = if sp.lizard { 0.11 } else if tl > 0.5 { 0.13 } else { 0.075 };
+                let mut prev = [0.0, top + 0.04, -0.56 * l * lz];
+                for k in 0..3 {
+                    let t = (k + 1) as f32 / 3.0;
+                    let a = rise * (1.0 - 0.30 * t);
+                    let next = [wag * t * 1.5, prev[1] + a.sin() * seg_l, prev[2] - a.cos() * seg_l];
+                    let rr = r0 * (1.0 - 0.22 * k as f32);
+                    rig.tap(&mut mb, prev, next, rr, rr * 0.78, if tl > 0.5 && k == 2 { c2 } else { c1 });
+                    prev = next;
+                }
+                if tl > 0.5 {
+                    rig.ell(&mut mb, prev, r0 * 0.55, r0 * 0.55, r0 * 0.65, c2);
+                } else if sp.lizard {
+                    rig.ell(&mut mb, prev, r0 * 0.42, r0 * 0.42, r0 * 0.6, c1);
+                }
             }
         }
         "bird" => {
-            let big = if sp.long { 1.3 } else { 1.0 };
-            let flap = if m.alive { (ph * 6.0).sin() * 0.28 } else { 0.0 };
-            ell(&mut mb, 0.0, 0.0, 0.0, 0.20, 0.16, 0.30, c1);
-            ell(&mut mb, 0.0, 0.12, 0.32, 0.12, 0.12, 0.12, c1);
-            if sp.owl {
-                ell(&mut mb, 0.0, 0.14, 0.30, 0.14, 0.14, 0.14, c1);
-                for sx in [-1.0f32, 1.0] {
-                    ell(&mut mb, sx * 0.07, 0.17, 0.42, 0.06, 0.06, 0.04, [1.0, 0.8, 0.1, 1.0]);
-                }
-                mb.beam(off(0.0, 0.10, 0.45), off(0.0, 0.03, 0.56), 0.03 * sc, dk);
-            } else {
-                let bl = if sp.beak { 0.24 } else { 0.14 };
-                mb.beam(off(0.0, 0.12, 0.44), off(0.0, 0.08, 0.44 + bl), 0.035 * sc, [1.0, 0.7, 0.2, 1.0]);
+            let big = if sp.long { 1.25 } else { 1.0 };
+            let flap = (ph * if sp.glide { 4.6 } else { 7.0 }).sin() * if sp.glide { 0.22 } else { 0.48 };
+            let bob = -flap * 0.06;
+            rig.ell(&mut mb, [0.0, bob, 0.0], 0.20, 0.17, 0.33, c1);
+            rig.ell(&mut mb, [0.0, bob - 0.05, 0.14], 0.17, 0.15, 0.20, c2);
+            // tail fan
+            for k in [-1.0f32, 0.0, 1.0] {
+                rig.lbox(&mut mb, [k * 0.09, bob + 0.01, -0.40], 0.07, 0.02, 0.20, 0.12, if k == 0.0 { c1 } else { c2 });
+            }
+            // wings: inner and outer panels raised by the flap
+            for sx in [-1.0f32, 1.0] {
+                rig.wing(&mut mb, [sx * (0.17 + 0.19 * big), bob + 0.05 + flap * 0.20, 0.0], sx, 0.21 * big, 0.03, 0.25, flap, c1);
+                rig.wing(&mut mb, [sx * (0.17 + 0.58 * big), bob + 0.05 + flap * 0.58, -0.10], sx, 0.24 * big, 0.025, 0.18, flap, c2);
             }
             if sp.long {
-                mb.beam(off(0.0, -0.05, 0.22), off(0.0, -0.35, 0.42), 0.035 * sc, c1);
-                mb.beam(off(0.06, -0.4, 0.1), off(0.06, -0.05, 0.36), 0.02 * sc, dk);
-                mb.beam(off(-0.06, -0.4, 0.1), off(-0.06, -0.05, 0.36), 0.02 * sc, dk);
+                // crane: long neck, long beak and trailing legs
+                let hc = [0.0, bob + 0.40, 0.44];
+                rig.tap(&mut mb, [0.0, bob + 0.06, 0.26], hc, 0.07, 0.052, c1);
+                rig.ell(&mut mb, hc, 0.095, 0.095, 0.115, c1);
+                rig.tap(&mut mb, [0.0, hc[1] - 0.01, hc[2] + 0.07], [0.0, hc[1] - 0.05, hc[2] + 0.42], 0.045, 0.006, [1.0, 0.72, 0.22, 1.0]);
+                for sx in [-1.0f32, 1.0] {
+                    rig.ell(&mut mb, [sx * 0.055, hc[1] + 0.02, hc[2] + 0.06], 0.022, 0.022, 0.022, [1.0, 0.85, 0.2, 1.0]);
+                    rig.tap(&mut mb, [sx * 0.07, bob - 0.13, -0.02], [sx * 0.08, bob - 0.40, -0.62], 0.022, 0.014, c2);
+                }
+            } else if sp.owl {
+                let hc = [0.0, bob + 0.13, 0.30];
+                rig.ell(&mut mb, hc, 0.165, 0.155, 0.15, c1);
+                rig.ell(&mut mb, [0.0, hc[1], hc[2] + 0.085], 0.125, 0.115, 0.06, c2);
+                for sx in [-1.0f32, 1.0] {
+                    rig.ell(&mut mb, [sx * 0.06, hc[1] + 0.015, hc[2] + 0.13], 0.048, 0.048, 0.025, [1.0, 0.82, 0.16, 1.0]);
+                    rig.ell(&mut mb, [sx * 0.06, hc[1] + 0.015, hc[2] + 0.148], 0.022, 0.024, 0.012, [0.05, 0.04, 0.04, 1.0]);
+                    rig.tap(&mut mb, [sx * 0.10, hc[1] + 0.13, hc[2] - 0.02], [sx * 0.17, hc[1] + 0.27, hc[2] - 0.04], 0.045, 0.01, c1);
+                }
+                rig.tap(&mut mb, [0.0, hc[1] - 0.02, hc[2] + 0.12], [0.0, hc[1] - 0.11, hc[2] + 0.17], 0.035, 0.006, [1.0, 0.74, 0.2, 1.0]);
+            } else {
+                let hc = [0.0, bob + 0.12, 0.30];
+                rig.ell(&mut mb, hc, 0.125, 0.12, 0.13, c1);
+                let bl = if sp.beak { 0.26 } else { 0.15 };
+                rig.tap(&mut mb, [0.0, hc[1] - 0.01, hc[2] + 0.09], [0.0, hc[1] - 0.05 - if sp.beak { 0.05 } else { 0.0 }, hc[2] + 0.09 + bl], 0.042, 0.005, [0.98, 0.74, 0.24, 1.0]);
+                for sx in [-1.0f32, 1.0] {
+                    rig.ell(&mut mb, [sx * 0.075, hc[1] + 0.025, hc[2] + 0.075], 0.022, 0.024, 0.022, [0.04, 0.04, 0.05, 1.0]);
+                }
+                if sp.name == "Night Crow" {
+                    rig.tap(&mut mb, [0.0, hc[1] + 0.10, hc[2] - 0.02], [0.0, hc[1] + 0.18, hc[2] - 0.14], 0.05, 0.01, c2);
+                }
             }
-            for sx in [-1.0f32, 1.0] {
-                mb.box_axes(off(sx * 0.55 * big, 0.02 + flap * 0.5, -0.02), r * (0.52 * big * sc), u * (0.04 * sc), f * (0.25 * sc), c1);
-            }
-            ell(&mut mb, 0.0, 0.0, -0.36, 0.12, 0.05, 0.20, c2);
         }
         "bat" => {
-            let flap = (ph * 9.0).sin() * 0.25;
-            ell(&mut mb, 0.0, 0.0, 0.0, 0.15, 0.14, 0.20, c1);
-            ell(&mut mb, 0.0, 0.06, 0.20, 0.10, 0.10, 0.10, c1);
+            let flap = (ph * 9.0).sin() * 0.55;
+            rig.ell(&mut mb, [0.0, 0.0, 0.0], 0.15, 0.15, 0.21, c1);
+            rig.ell(&mut mb, [0.0, 0.0, 0.13], 0.12, 0.12, 0.13, c2);
+            rig.ell(&mut mb, [0.0, 0.08, 0.24], 0.10, 0.10, 0.11, c1);
+            rig.lbox(&mut mb, [0.0, -0.01, -0.32], 0.08, 0.02, 0.13, 0.0, dk);
             for sx in [-1.0f32, 1.0] {
-                mb.beam(off(sx * 0.06, 0.14, 0.22), off(sx * 0.12, 0.30, 0.20), 0.035 * sc, c1);
-                ell(&mut mb, sx * 0.04, 0.08, 0.30, 0.025, 0.025, 0.025, [1.0, 0.2, 0.2, 1.0]);
-                mb.box_axes(off(sx * 0.55, 0.1 + flap, -0.05), r * (0.46 * sc), u * (0.045 * sc), f * (0.26 * sc), c1);
+                rig.tap(&mut mb, [sx * 0.06, 0.15, 0.25], [sx * 0.16, 0.34, 0.20], 0.045, 0.008, c1);
+                rig.ell(&mut mb, [sx * 0.045, 0.09, 0.33], 0.028, 0.028, 0.028, [1.0, 0.3, 0.22, 1.0]);
+                rig.wing(&mut mb, [sx * 0.42, 0.06 + flap * 0.37, -0.02], sx, 0.30, 0.03, 0.24, flap, c1);
+                rig.wing(&mut mb, [sx * 0.86, 0.04 + flap * 0.80, -0.14], sx, 0.20, 0.025, 0.16, flap * 1.1, c2);
+                rig.tap(&mut mb, [sx * 0.04, -0.10, 0.05], [sx * 0.07, -0.22, 0.10], 0.022, 0.008, dk);
             }
         }
         "butterfly" => {
-            let flap = (ph * 14.0).sin() * 0.45;
-            mb.beam(off(0.0, 0.0, 0.18), off(0.0, 0.0, -0.22), 0.03 * sc, [0.1, 0.08, 0.06, 1.0]);
+            let flap = (ph * 14.0).sin() * 0.55;
+            rig.tap(&mut mb, [0.0, 0.0, 0.20], [0.0, 0.0, -0.24], 0.035, 0.025, [0.12, 0.09, 0.07, 1.0]);
+            rig.ell(&mut mb, [0.0, 0.0, 0.22], 0.055, 0.055, 0.055, [0.12, 0.09, 0.07, 1.0]);
             for sx in [-1.0f32, 1.0] {
-                let wy = flap.abs() * 0.3;
-                mb.box_axes(off(sx * 0.34, wy, 0.08), r * (0.34 * sc), u * (0.03 * sc), f * (0.18 * sc), c1);
-                mb.box_axes(off(sx * 0.22, wy, -0.22), r * (0.22 * sc), u * (0.03 * sc), f * (0.17 * sc), c2);
+                rig.tap(&mut mb, [sx * 0.03, 0.03, 0.25], [sx * 0.16, 0.16, 0.40], 0.012, 0.004, [0.1, 0.08, 0.06, 1.0]);
+                rig.wing(&mut mb, [sx * 0.33, 0.03 + flap * 0.28, 0.08], sx, 0.32, 0.02, 0.21, flap, c1);
+                rig.wing(&mut mb, [sx * 0.20, 0.02 + flap * 0.24, -0.22], sx, 0.20, 0.02, 0.18, flap, c2);
+                rig.ell(&mut mb, [sx * 0.36, 0.035 + flap * 0.33, 0.10], 0.075, 0.012, 0.075, lighten(c2, 0.4));
             }
         }
         "dragonfly" => {
-            let flap = (ph * 18.0).sin() * 0.5;
-            mb.beam(off(0.0, 0.0, 0.55), off(0.0, 0.0, -0.75), 0.035 * sc, c1);
-            ell(&mut mb, 0.0, 0.0, 0.60, 0.07, 0.07, 0.08, c2);
+            let flap = (ph * 18.0).sin() * 0.55;
+            let wag = (ph * 4.0).sin() * 0.06;
+            rig.ell(&mut mb, [0.0, 0.0, 0.58], 0.085, 0.085, 0.10, c2);
+            rig.ell(&mut mb, [0.0, 0.02, 0.66], 0.07, 0.07, 0.07, [0.12, 0.35, 0.38, 1.0]);
+            let mut prev = [0.0, 0.0, 0.50];
+            for k in 0..5 {
+                let t = (k + 1) as f32 / 5.0;
+                let next = [wag * t * 2.0, 0.02 * t, 0.50 - t * 1.15];
+                rig.tap(&mut mb, prev, next, 0.045 * (1.0 - 0.12 * k as f32), 0.045 * (1.0 - 0.12 * (k + 1) as f32), if k % 2 == 0 { c1 } else { c2 });
+                prev = next;
+            }
             for sx in [-1.0f32, 1.0] {
-                for z in [0.10f32, -0.12] {
-                    mb.box_axes(off(sx * 0.36, flap * 0.2, z), r * (0.34 * sc), u * (0.025 * sc), f * (0.09 * sc), c2);
+                for z in [0.20f32, 0.02] {
+                    rig.wing(&mut mb, [sx * 0.36, 0.04 + flap * 0.20, z], sx, 0.36, 0.016, 0.085, flap, lighten(c2, 0.3));
                 }
             }
         }
         "wisp" => {
-            ell(&mut mb, 0.0, 0.0, 0.0, 0.14, 0.14, 0.14, c1);
-            ell(&mut mb, 0.0, 0.0, 0.0, 0.24, 0.24, 0.24, [sp.c1[0], sp.c1[1], sp.c1[2], 0.45]);
+            let fl = (ph * 10.0).sin() * 0.5;
+            let bob = (ph * 2.2).sin() * 0.08;
+            rig.ell(&mut mb, [0.0, bob, 0.0], 0.16, 0.15, 0.18, c1);
+            rig.ell(&mut mb, [0.0, bob + 0.02, 0.10], 0.10, 0.10, 0.10, c2);
             for sx in [-1.0f32, 1.0] {
-                mb.box_axes(off(sx * 0.2, 0.06, 0.0), r * (0.16 * sc), u * (0.025 * sc), f * (0.05 * sc), c2);
+                rig.wing(&mut mb, [sx * 0.22, bob + 0.10 + fl * 0.12, -0.02], sx, 0.18, 0.015, 0.11, fl, [c2[0], c2[1], c2[2], 1.0]);
             }
+            rig.ell(&mut mb, [0.0, bob - 0.14, -0.10], 0.10, 0.10, 0.12, lighten(c2, 0.2));
         }
         "whale" => {
-            ell(&mut mb, 0.0, 0.0, 0.0, 0.43, 0.40, 1.10, c1);
-            ell(&mut mb, 0.0, -0.12, 0.70, 0.42, 0.20, 0.45, c2);
-            ell(&mut mb, 0.24, 0.12, 0.85, 0.05, 0.05, 0.05, eye);
-            ell(&mut mb, -0.24, 0.12, 0.85, 0.05, 0.05, 0.05, eye);
-            for sx in [-1.0f32, 1.0] {
-                mb.beam(off(sx * 0.4, -0.2, 0.15), off(sx * 1.30, -0.2, 0.0), 0.11 * sc, c1);
-                mb.box_axes(off(sx * 0.62, 0.12, -0.9), r * (0.50 * sc), u * (0.035 * sc), f * (0.45 * sc), c2);
-            }
-            mb.box_axes(off(0.0, 0.35, -1.25), r * (0.035 * sc), u * (0.55 * sc), f * (0.45 * sc), c1);
+            let flap = (ph * 1.6).sin() * 0.30;
+            let bob = (ph * 0.9).sin() * 0.06;
+            rig.ell(&mut mb, [0.0, bob, 0.0], 0.46, 0.42, 1.15, c1);
+            rig.ell(&mut mb, [0.0, bob - 0.20, 0.10], 0.40, 0.24, 0.95, c2);
+            rig.ell(&mut mb, [0.0, bob + 0.06, 0.72], 0.40, 0.36, 0.55, c1);
+            rig.ell(&mut mb, [0.0, bob - 0.06, 1.05], 0.34, 0.20, 0.34, c2);
+            rig.tap(&mut mb, [0.0, bob + 0.36, -0.28], [0.0, bob + 0.78, -0.58], 0.12, 0.02, c2);
             for i in 0..4 {
-                let z = 0.3 - i as f32 * 0.35;
-                mb.beam(off(0.0, 0.38, z), off(0.0, 0.68, z - 0.05), 0.04 * sc, c2);
+                let z = 0.30 - i as f32 * 0.38;
+                rig.tap(&mut mb, [0.0, bob + 0.38, z], [0.0, bob + 0.58 - i as f32 * 0.03, z - 0.08], 0.06, 0.01, c2);
+            }
+            for sx in [-1.0f32, 1.0] {
+                rig.ell(&mut mb, [sx * 0.28, bob + 0.14, 0.86], 0.055, 0.055, 0.06, [0.06, 0.06, 0.08, 1.0]);
+                rig.wing(&mut mb, [sx * 0.78, bob - 0.18 + flap * 0.20, 0.22], sx, 0.46, 0.05, 0.24, -0.35 + flap * 0.5, c1);
+                rig.wing(&mut mb, [sx * 0.36, bob, -1.30 - flap * 0.1], sx, 0.34, 0.045, 0.30, 0.25 + flap * 0.4, c2);
             }
         }
         "wyvern" => {
-            let flap = (ph * 6.0).sin() * 0.35;
-            ell(&mut mb, 0.0, 0.0, 0.0, 0.255, 0.24, 0.48, c1);
-            ell(&mut mb, 0.0, 0.10, 0.52, 0.17, 0.17, 0.17, c1);
-            mb.beam(off(0.0, 0.04, 0.68), off(0.0, 0.0, 0.98), 0.09 * sc, c2);
-            for sx in [-1.0f32, 1.0] {
-                mb.beam(off(sx * 0.10, 0.20, 0.50), off(sx * 0.18, 0.48, 0.42), 0.035 * sc, c2);
-                ell(&mut mb, sx * 0.08, 0.14, 0.65, 0.035, 0.035, 0.035, [1.0, 0.9, 0.2, 1.0]);
-                mb.box_axes(off(sx * 0.85, 0.22 + flap, -0.10), r * (0.62 * sc), u * (0.06 * sc), f * (0.36 * sc), c1);
-                mb.box_axes(off(sx * 0.62, 0.30 + flap * 1.5, -0.20), r * (0.34 * sc), u * (0.045 * sc), f * (0.20 * sc), c2);
+            let flap = (ph * 6.0).sin() * 0.55;
+            let bob = (ph * 1.8).sin() * 0.03;
+            rig.ell(&mut mb, [0.0, bob, 0.0], 0.26, 0.25, 0.50, c1);
+            rig.ell(&mut mb, [0.0, bob - 0.08, 0.16], 0.21, 0.20, 0.32, c2);
+            let hc = [0.0, bob + 0.20, 0.66];
+            rig.tap(&mut mb, [0.0, bob + 0.10, 0.36], hc, 0.17, 0.13, c1);
+            rig.ell(&mut mb, hc, 0.17, 0.16, 0.20, c1);
+            rig.tap(&mut mb, [0.0, hc[1] - 0.02, hc[2] + 0.12], [0.0, hc[1] - 0.07, hc[2] + 0.42], 0.105, 0.03, c2);
+            rig.ell(&mut mb, [0.0, hc[1] - 0.13, hc[2] + 0.26], 0.08, 0.05, 0.18, dk);
+            // tail with a spade tip
+            let wag = (ph * 3.0).sin() * 0.06;
+            let mut prev = [0.0, bob, -0.44];
+            for k in 0..4 {
+                let t = (k + 1) as f32 / 4.0;
+                let next = [wag * t * 2.0, bob - 0.02 * t, -0.44 - t * 0.98];
+                rig.tap(&mut mb, prev, next, 0.12 * (1.0 - 0.14 * k as f32), 0.12 * (1.0 - 0.14 * (k + 1) as f32), c1);
+                prev = next;
             }
-            mb.beam(off(0.0, 0.0, -0.45), off(0.0, 0.04, -1.40), 0.11 * sc, c1);
-            mb.beam(off(0.0, 0.04, -1.40), off(0.0, 0.04, -1.62), 0.06 * sc, c2);
+            rig.ell(&mut mb, [prev[0], prev[1], prev[2] - 0.08], 0.12, 0.05, 0.18, c2);
+            for sx in [-1.0f32, 1.0] {
+                rig.tap(&mut mb, [sx * 0.10, hc[1] + 0.10, hc[2] - 0.04], [sx * 0.24, hc[1] + 0.36, hc[2] - 0.24], 0.055, 0.012, c2);
+                rig.ell(&mut mb, [sx * 0.09, hc[1] + 0.05, hc[2] + 0.13], 0.035, 0.035, 0.035, [1.0, 0.86, 0.24, 1.0]);
+                rig.wing(&mut mb, [sx * 0.62, bob + 0.20 + flap * 0.34, -0.06], sx, 0.42, 0.05, 0.36, flap, c1);
+                rig.wing(&mut mb, [sx * 1.20, bob + 0.12 + flap * 0.95, -0.28], sx, 0.46, 0.04, 0.26, flap * 1.15, c2);
+                rig.tap(&mut mb, [sx * 0.17, bob - 0.16, -0.06], [sx * 0.22, bob - 0.38, 0.10], 0.075, 0.05, c1);
+                rig.tap(&mut mb, [sx * 0.22, bob - 0.38, 0.10], [sx * 0.22, bob - 0.48, 0.26], 0.05, 0.03, dk);
+            }
         }
         "ray" => {
-            let flap = (ph * 3.0).sin() * 0.18;
-            ell(&mut mb, 0.0, 0.0, 0.0, 0.30, 0.09, 0.36, c1);
-            for sx in [-1.0f32, 1.0] {
-                mb.box_axes(off(sx * 0.78, flap * sx, -0.08), r * (0.50 * sc), u * (0.035 * sc), f * (0.42 * sc), c1);
-                ell(&mut mb, sx * 0.12, 0.08, 0.40, 0.04, 0.04, 0.04, eye);
+            let flap = (ph * 2.6).sin() * 0.55;
+            let bob = (ph * 1.2).sin() * 0.05;
+            rig.ell(&mut mb, [0.0, bob, 0.0], 0.32, 0.11, 0.40, c1);
+            rig.ell(&mut mb, [0.0, bob - 0.06, 0.02], 0.26, 0.07, 0.34, c2);
+            let wag = (ph * 3.2).sin() * 0.10;
+            let mut prev = [0.0, bob - 0.02, -0.34];
+            for k in 0..4 {
+                let t = (k + 1) as f32 / 4.0;
+                let next = [wag * t * 2.0, prev[1] - 0.02 * t, -0.34 - t * 1.15];
+                rig.tap(&mut mb, prev, next, 0.042 * (1.0 - 0.15 * k as f32), 0.042 * (1.0 - 0.15 * (k + 1) as f32), dk);
+                prev = next;
             }
-            mb.beam(off(0.0, -0.02, -0.30), off(0.0, -0.02, -1.50), 0.03 * sc, dk);
+            for sx in [-1.0f32, 1.0] {
+                rig.wing(&mut mb, [sx * 0.54, bob + flap * 0.26, -0.06], sx, 0.44, 0.035, 0.40, flap * 0.85, c1);
+                rig.wing(&mut mb, [sx * 0.94, bob + flap * 0.72, -0.14], sx, 0.26, 0.03, 0.24, flap, if sp.small { c2 } else { c1 });
+                rig.ell(&mut mb, [sx * 0.10, bob + 0.09, 0.34], 0.04, 0.04, 0.04, [0.05, 0.05, 0.07, 1.0]);
+                rig.tap(&mut mb, [sx * 0.13, bob - 0.02, 0.34], [sx * 0.18, bob - 0.05, 0.56], 0.07, 0.02, c2);
+            }
         }
         "jelly" => {
-            let k = if sp.squid { 0.7 } else { 1.0 };
-            ell(&mut mb, 0.0, 0.20, 0.0, 0.48 * k, if sp.squid { 0.65 } else { 0.40 }, 0.48 * k, c1);
-            ell(&mut mb, 0.0, 0.25, 0.0, 0.36 * k, if sp.squid { 0.55 } else { 0.30 }, 0.36 * k, c2);
-            for i in 0..8 {
-                let a = i as f32 / 8.0 * std::f32::consts::TAU;
-                let len = if sp.squid { 0.9 } else { 1.0 + (i % 2) as f32 * 0.5 };
-                let wob = (ph * 2.0 + i as f32).sin() * 0.12;
-                let top = off(a.cos() * 0.25, 0.0, a.sin() * 0.25);
-                let by = if sp.squid { -0.7 } else { -0.9 - (i % 2) as f32 * 0.4 } - len * 0.2;
-                let bot = off(a.cos() * (0.25 + wob), by, a.sin() * (0.25 + wob));
-                mb.beam(top, bot, 0.03 * sc, c2);
+            let bob = (ph * 1.4).sin() * 0.10;
+            if sp.squid {
+                // lantern squid: long mantle, top fin, glowing lantern, short arms
+                rig.ell(&mut mb, [0.0, 0.22 + bob, -0.10], 0.34, 0.62, 0.40, c1);
+                rig.ell(&mut mb, [0.0, 0.26 + bob, 0.02], 0.26, 0.46, 0.30, c2);
+                rig.ell(&mut mb, [0.0, 0.52 + bob, -0.34], 0.22, 0.14, 0.16, c2);
+                rig.ell(&mut mb, [0.30, 0.30 + bob, 0.0], 0.05, 0.05, 0.05, [1.0, 1.0, 0.8, 1.0]);
+                for i in 0..6 {
+                    let a = i as f32 / 6.0 * std::f32::consts::TAU;
+                    let wob = (ph * 2.4 + i as f32).sin() * 0.14;
+                    rig.tap(&mut mb, [a.cos() * 0.16, 0.05 + bob, a.sin() * 0.16 - 0.10], [a.cos() * (0.22 + wob), -0.42 + bob, a.sin() * (0.22 + wob) - 0.06], 0.035, 0.012, c2);
+                }
+            } else {
+                let pulse = 1.0 + (ph * 2.2).sin() * 0.08;
+                rig.ell(&mut mb, [0.0, 0.24 + bob, 0.0], 0.48 * pulse, 0.38, 0.48 * pulse, c1);
+                rig.ell(&mut mb, [0.0, 0.28 + bob, 0.0], 0.34 * pulse, 0.28, 0.34 * pulse, c2);
+                rig.ell(&mut mb, [0.0, 0.05 + bob, 0.0], 0.44 * pulse, 0.06, 0.44 * pulse, c2);
+                for i in 0..8 {
+                    let a = i as f32 / 8.0 * std::f32::consts::TAU;
+                    let len = 0.95 + (i % 2) as f32 * 0.45;
+                    let wob = (ph * 2.0 + i as f32).sin() * 0.16;
+                    let top = [a.cos() * 0.26, 0.02 + bob, a.sin() * 0.26];
+                    let mid = [a.cos() * (0.28 + wob * 0.5), -0.42 + bob, a.sin() * (0.28 + wob * 0.5)];
+                    let bot = [a.cos() * (0.26 + wob), -0.42 - len * 0.55 + bob, a.sin() * (0.26 + wob)];
+                    rig.tap(&mut mb, top, mid, 0.035, 0.024, c2);
+                    rig.tap(&mut mb, mid, bot, 0.024, 0.008, lighten(c2, 0.2));
+                }
             }
         }
         "fish" => {
-            let l = if sp.long { 1.4 } else { 1.0 };
-            let wag = (ph * 8.0).sin() * 0.15;
-            ell(&mut mb, 0.0, 0.0, 0.0, 0.16, 0.19, 0.48 * l, c1);
-            ell(&mut mb, 0.0, -0.03, -0.10 * l, 0.11, 0.13, 0.42 * l, c2);
-            mb.box_axes(off(wag, 0.0, -0.62 * l), r * (0.03 * sc), u * (0.22 * sc), f * (0.18 * sc), c1);
-            mb.box_axes(off(0.0, 0.24, -0.05 * l), r * (0.025 * sc), u * (0.14 * sc), f * (0.16 * l * sc), c2);
-            ell(&mut mb, 0.11, 0.05, 0.34 * l, 0.04, 0.04, 0.04, eye);
-            ell(&mut mb, -0.11, 0.05, 0.34 * l, 0.04, 0.04, 0.04, eye);
+            let l = if sp.long { 1.42 } else { 1.0 };
+            let wag = (ph * 9.0).sin() * 0.18;
+            let wag2 = (ph * 9.0 - 0.9).sin() * 0.24;
+            rig.ell(&mut mb, [wag * 0.10, 0.0, 0.0], 0.16, 0.20, 0.48 * l, c1);
+            rig.ell(&mut mb, [wag * 0.08, -0.05, 0.02], 0.13, 0.14, 0.42 * l, c2);
+            // forked tail fin
+            rig.tap(&mut mb, [wag2 * 0.6, 0.0, -0.44 * l], [wag2 * 1.6, 0.20, -0.74 * l], 0.06, 0.015, c1);
+            rig.tap(&mut mb, [wag2 * 0.6, 0.0, -0.44 * l], [wag2 * 1.6, -0.20, -0.74 * l], 0.06, 0.015, c1);
+            // dorsal and ventral fins
+            rig.tap(&mut mb, [0.0, 0.17, -0.02 * l], [0.0, 0.36, -0.26 * l], 0.07, 0.012, c2);
+            rig.tap(&mut mb, [0.0, -0.15, 0.02 * l], [0.0, -0.28, -0.20 * l], 0.05, 0.012, c2);
             for sx in [-1.0f32, 1.0] {
-                mb.beam(off(sx * 0.10, -0.12, 0.10), off(sx * 0.32, -0.24, -0.12), 0.03 * sc, c2);
+                rig.tap(&mut mb, [sx * 0.10, -0.08, 0.14 * l], [sx * 0.30, -0.20 - wag * 0.3, 0.02 * l], 0.05, 0.012, c2);
+                rig.ell(&mut mb, [sx * 0.115, 0.06, 0.32 * l], 0.042, 0.042, 0.042, [0.04, 0.04, 0.05, 1.0]);
+                rig.ell(&mut mb, [sx * 0.125, 0.07, 0.33 * l], 0.018, 0.018, 0.018, [1.0, 1.0, 1.0, 1.0]);
             }
+            rig.ell(&mut mb, [0.0, -0.02, 0.47 * l], 0.035, 0.03, 0.02, dk);
         }
         "snake" => {
-            let n = 9;
+            let n = 11;
+            let back = 1.05;
             for i in 0..n {
                 let t = i as f32 / (n - 1) as f32;
-                let r0 = 0.09 * (1.0 - t * 0.6) + 0.03;
-                let wig = (ph * 5.0 + t * 5.0).sin() * 0.22 * t.max(0.1);
-                ell(&mut mb, wig, 0.08 + t * 0.06, 0.8 - t * 1.6, r0 * 1.2, r0, r0 * 1.2, if i % 2 == 0 { c1 } else { c2 });
+                let rr = 0.11 * (1.0 - t * 0.55) + 0.025;
+                let wig = (ph * 5.0 + t * 5.5).sin() * 0.26 * t.max(0.1);
+                let p = [wig, 0.08 + (t * 0.75).sin() * 0.16 + t * 0.10, back - t * 1.9];
+                rig.ell(&mut mb, p, rr * 1.15, rr * 0.92, rr * 1.25, if i % 2 == 0 { c1 } else { c2 });
             }
-            ell(&mut mb, 0.0, 0.10, 0.86, 0.10, 0.08, 0.11, c1);
-            ell(&mut mb, 0.05, 0.14, 0.93, 0.025, 0.025, 0.025, [1.0, 0.9, 0.0, 1.0]);
-            ell(&mut mb, -0.05, 0.14, 0.93, 0.025, 0.025, 0.025, [1.0, 0.9, 0.0, 1.0]);
+            let hd = [(ph * 5.0 + 5.5).sin() * 0.26 * 0.92, 0.20, back + 0.10];
+            rig.ell(&mut mb, hd, 0.12, 0.085, 0.16, c1);
+            for sx in [-1.0f32, 1.0] {
+                rig.ell(&mut mb, [hd[0] + sx * 0.06, hd[1] + 0.045, hd[2] + 0.05], 0.026, 0.026, 0.026, [1.0, 0.9, 0.2, 1.0]);
+            }
+            let tongue = ((ph * 1.6).sin() * 0.5 + 0.5).max(0.0);
+            if tongue > 0.6 {
+                rig.tap(&mut mb, [hd[0], hd[1] - 0.02, hd[2] + 0.15], [hd[0], hd[1] - 0.02, hd[2] + 0.15 + 0.16 * tongue], 0.012, 0.004, [0.9, 0.2, 0.25, 1.0]);
+            }
         }
         "turtle" => {
-            ell(&mut mb, 0.0, 0.32, 0.0, 0.42, 0.27, 0.50, c1);
-            ell(&mut mb, 0.0, 0.42, 0.0, 0.34, 0.16, 0.40, c2);
-            ell(&mut mb, 0.0, 0.25, 0.55, 0.14, 0.12, 0.15, c2);
-            for (lx, lz) in [(-0.3f32, 0.3f32), (0.3, 0.3), (-0.3, -0.3), (0.3, -0.3)] {
-                let paddle = if m.alive && sp.swim { (ph * 3.0 + lx * 3.0).sin() * 0.12 } else { 0.0 };
-                ell(&mut mb, lx, 0.10, lz + paddle, 0.12, 0.07, 0.18, c2);
+            let sw = if m.alive { (ph * (if sp.swim { 2.5 } else { 5.0 })).sin() * 0.35 } else { 0.0 };
+            let bob = (ph * 1.5).sin() * 0.02;
+            rig.ell(&mut mb, [0.0, 0.34 + bob, 0.0], 0.44, 0.24, 0.52, c2);
+            rig.ell(&mut mb, [0.0, 0.42 + bob, 0.0], 0.36, 0.22, 0.44, c1);
+            rig.ell(&mut mb, [0.0, 0.16 + bob, 0.0], 0.32, 0.10, 0.40, c2);
+            for i in 0..5 {
+                let a = i as f32 / 5.0 * std::f32::consts::TAU;
+                rig.ell(&mut mb, [a.cos() * 0.18, 0.55 + bob, a.sin() * 0.22], 0.12, 0.045, 0.13, dk);
+            }
+            let hc = [0.0, 0.26 + bob + sw * 0.02, 0.62];
+            rig.tap(&mut mb, [0.0, 0.24 + bob, 0.42], hc, 0.11, 0.09, c2);
+            rig.ell(&mut mb, hc, 0.13, 0.115, 0.16, c2);
+            rig.tap(&mut mb, [0.0, 0.16 + bob, -0.48], [0.0, 0.10 + bob, -0.68], 0.055, 0.012, c2);
+            for sx in [-1.0f32, 1.0] {
+                rig.ell(&mut mb, [sx * 0.075, hc[1] + 0.045, hc[2] + 0.10], 0.028, 0.03, 0.028, [0.05, 0.04, 0.04, 1.0]);
+                rig.tap(&mut mb, [sx * 0.28, 0.18 + bob, 0.34], [sx * (0.58 + sw * 0.25), 0.08 - sw * 0.22 + bob, 0.52 + sw * 0.30], 0.095, 0.03, c1);
+                rig.tap(&mut mb, [sx * 0.26, 0.15 + bob, -0.34], [sx * (0.50 - sw * 0.20), 0.07 + sw * 0.16 + bob, -0.52], 0.075, 0.025, c1);
             }
         }
         "frog" => {
-            ell(&mut mb, 0.0, 0.28, 0.0, 0.30, 0.22, 0.33, c1);
+            let hop = if m.alive { ((ph * 3.0).sin() * 0.5 + 0.5) * 0.14 } else { 0.0 };
+            rig.ell(&mut mb, [0.0, 0.30 + hop, 0.0], 0.31, 0.23, 0.35, c1);
+            rig.ell(&mut mb, [0.0, 0.20 + hop, 0.06], 0.26, 0.14, 0.30, c2);
+            rig.ell(&mut mb, [0.0, 0.24 + hop, 0.30], 0.24, 0.03, 0.06, dk);
             for sx in [-1.0f32, 1.0] {
-                ell(&mut mb, sx * 0.14, 0.50, 0.20, 0.10, 0.10, 0.10, c2);
-                ell(&mut mb, sx * 0.14, 0.53, 0.27, 0.04, 0.04, 0.04, eye);
-                ell(&mut mb, sx * 0.30, 0.10, -0.20, 0.10, 0.08, 0.18, c1);
-                ell(&mut mb, sx * 0.22, 0.06, 0.30, 0.06, 0.05, 0.09, c1);
+                rig.ell(&mut mb, [sx * 0.15, 0.50 + hop, 0.20], 0.11, 0.11, 0.11, c2);
+                rig.ell(&mut mb, [sx * 0.15, 0.53 + hop, 0.27], 0.048, 0.05, 0.045, [0.04, 0.04, 0.04, 1.0]);
+                rig.ell(&mut mb, [sx * 0.155, 0.55 + hop, 0.30], 0.015, 0.015, 0.015, [1.0, 1.0, 1.0, 1.0]);
+                rig.tap(&mut mb, [sx * 0.28, 0.24 + hop, -0.12], [sx * 0.40, 0.14 + hop, -0.34], 0.11, 0.085, c1);
+                rig.tap(&mut mb, [sx * 0.40, 0.14 + hop, -0.34], [sx * 0.36, 0.05 + hop, 0.02], 0.085, 0.05, c1);
+                rig.tap(&mut mb, [sx * 0.22, 0.16 + hop, 0.24], [sx * 0.26, 0.04, 0.36], 0.06, 0.04, c1);
             }
         }
         "slime" => {
-            let sq = if m.alive { (ph * 4.0).sin() * 0.12 } else { 0.0 };
-            ell(&mut mb, 0.0, 0.35, 0.0, 0.50, 0.36 * (1.0 + sq), 0.50 * (1.0 - sq * 0.5), c1);
-            ell(&mut mb, 0.0, 0.38, 0.0, 0.36, 0.25, 0.36, c2);
-            ell(&mut mb, 0.16, 0.50, 0.34, 0.06, 0.07, 0.05, eye);
-            ell(&mut mb, -0.16, 0.50, 0.34, 0.06, 0.07, 0.05, eye);
+            let b = if m.alive { (ph * 4.0).sin() * 0.5 + 0.5 } else { 0.5 };
+            let sq = 0.14 * (b - 0.5);
+            let hop = b * 0.10;
+            rig.ell(&mut mb, [0.0, 0.34 + hop, 0.0], 0.50 * (1.0 - sq), 0.38 * (1.0 + sq), 0.50 * (1.0 - sq), c1);
+            rig.ell(&mut mb, [0.0, 0.36 + hop, 0.02], 0.38 * (1.0 - sq), 0.27, 0.36 * (1.0 - sq), c2);
+            rig.ell(&mut mb, [-0.16, 0.50 + hop, 0.28], 0.10, 0.07, 0.08, [1.0, 1.0, 1.0, 1.0]);
+            rig.ell(&mut mb, [0.0, 0.10, -0.40], 0.14, 0.10, 0.13, c1);
+            for sx in [-1.0f32, 1.0] {
+                rig.ell(&mut mb, [sx * 0.17, 0.46 + hop, 0.36], 0.065, 0.08, 0.05, [0.05, 0.05, 0.06, 1.0]);
+                rig.ell(&mut mb, [sx * 0.185, 0.48 + hop, 0.39], 0.022, 0.026, 0.02, [1.0, 1.0, 1.0, 1.0]);
+                rig.ell(&mut mb, [sx * 0.42, 0.12, 0.16 * sx], 0.11, 0.12, 0.11, c1);
+            }
         }
         "beetle" => {
-            ell(&mut mb, 0.0, 0.34, 0.0, 0.36, 0.26, 0.50, c1);
-            ell(&mut mb, 0.0, 0.48, -0.05, 0.32, 0.18, 0.44, c2);
-            ell(&mut mb, 0.0, 0.30, 0.52, 0.20, 0.16, 0.16, dk);
+            let wob = if m.alive { (ph * 2.0).sin() * 0.03 } else { 0.0 };
+            rig.ell(&mut mb, [0.0, 0.34 + wob, 0.0], 0.36, 0.26, 0.50, c1);
+            rig.ell(&mut mb, [0.0, 0.30 + wob, 0.46], 0.20, 0.16, 0.17, dk);
+            rig.tap(&mut mb, [0.0, 0.40 + wob, 0.54], [0.0, 0.52 + wob, 0.92], 0.075, 0.012, c2);
             for sx in [-1.0f32, 1.0] {
-                for (k, lz) in [0.30f32, 0.0, -0.30].iter().enumerate() {
-                    let w = (ph * 10.0 + k as f32 * 2.0).sin() * 0.06;
-                    mb.beam(off(sx * 0.30, 0.20, *lz), off(sx * (0.58 + w), 0.0, *lz + w), 0.035 * sc, dk);
+                rig.ell(&mut mb, [sx * 0.16, 0.42 + wob, -0.08], 0.20, 0.20, 0.42, lighten(c2, 0.08));
+                rig.ell(&mut mb, [sx * 0.185, 0.50 + wob, -0.10], 0.10, 0.10, 0.30, lighten(c2, 0.30));
+                rig.ell(&mut mb, [sx * 0.11, 0.34 + wob, 0.56], 0.035, 0.035, 0.035, [1.0, 0.85, 0.3, 1.0]);
+                rig.tap(&mut mb, [sx * 0.07, 0.36 + wob, 0.52], [sx * 0.16, 0.62 + wob, 0.72], 0.022, 0.006, dk);
+                for (k, lz) in [0.28f32, 0.0, -0.28].iter().enumerate() {
+                    let w = if m.alive { (ph * 10.0 + k as f32 * 2.0).sin() * 0.10 } else { 0.0 };
+                    rig.tap(&mut mb, [sx * 0.28, 0.22 + wob, *lz], [sx * (0.52 + w), 0.0, *lz + w], 0.045, 0.018, dk);
                 }
             }
         }
         "scorpion" => {
-            ell(&mut mb, 0.0, 0.30, 0.0, 0.30, 0.20, 0.48, c1);
-            let mut prev = off(0.0, 0.34, -0.42);
-            for i in 1..6 {
-                let a = i as f32 / 5.0 * std::f32::consts::PI * 0.85;
-                let p = off((ph * 3.0 + i as f32).sin() * 0.05, 0.34 + a.sin() * 0.75, -0.42 - a.cos() * 0.55 + a.sin() * 0.2);
-                mb.beam(prev, p, 0.07 * sc, if i % 2 == 0 { c1 } else { c2 });
+            let sw = if m.alive { (ph * 7.0).sin() * 0.6 } else { 0.0 };
+            rig.ell(&mut mb, [0.0, 0.30, 0.10], 0.30, 0.20, 0.38, c1);
+            rig.ell(&mut mb, [0.0, 0.30, -0.24], 0.26, 0.18, 0.24, c2);
+            rig.ell(&mut mb, [0.0, 0.28, 0.48], 0.20, 0.14, 0.18, dk);
+            // tail: five tapering segments arcing up over the back
+            let mut prev = [0.0, 0.36, -0.44];
+            for i in 1..=5 {
+                let a = i as f32 / 5.0 * std::f32::consts::PI * 0.92;
+                let p = [(ph * 3.0 + i as f32).sin() * 0.05 + sw * 0.02, 0.36 + a.sin() * 0.80, -0.44 - a.cos() * 0.55 + a.sin() * 0.26];
+                rig.tap(&mut mb, prev, p, 0.085 * (1.0 - 0.10 * (i - 1) as f32), 0.085 * (1.0 - 0.10 * i as f32), if i % 2 == 0 { c1 } else { c2 });
                 prev = p;
             }
-            let st = off(0.0, 0.95, -0.30);
-            mb.beam(prev, st + f * 0.25, 0.05 * sc, c2);
+            rig.tap(&mut mb, prev, [prev[0], prev[1] - 0.02, prev[2] + 0.22], 0.055, 0.008, dk);
             for sx in [-1.0f32, 1.0] {
-                mb.beam(off(sx * 0.20, 0.26, 0.38), off(sx * 0.42, 0.22, 0.66), 0.08 * sc, c1);
-                mb.beam(off(sx * 0.42, 0.22, 0.66), off(sx * 0.30, 0.20, 0.92), 0.06 * sc, c2);
-                for (k, lz) in [0.25f32, 0.0, -0.25].iter().enumerate() {
-                    let w = (ph * 8.0 + k as f32 * 2.0).sin() * 0.05;
-                    mb.beam(off(sx * 0.25, 0.20, *lz), off(sx * (0.52 + w), 0.0, *lz + w), 0.03 * sc, dk);
+                let open = 0.10 + sw.abs() * 0.10;
+                let ar = [sx * 0.22, 0.26, 0.40];
+                let el = [sx * 0.44, 0.24, 0.66];
+                let wr = [sx * 0.34, 0.20, 0.90];
+                rig.tap(&mut mb, ar, el, 0.085, 0.07, c1);
+                rig.tap(&mut mb, el, wr, 0.075, 0.06, c1);
+                rig.tap(&mut mb, wr, [wr[0] + sx * (0.10 + open), wr[1] + 0.02, wr[2] + 0.22], 0.065, 0.015, c2);
+                rig.tap(&mut mb, wr, [wr[0] - sx * open, wr[1] + 0.02, wr[2] + 0.20], 0.05, 0.012, c2);
+                for (k, lz) in [0.22f32, 0.0, -0.22].iter().enumerate() {
+                    let w = if m.alive { (ph * 8.0 + k as f32 * 2.0).sin() * 0.08 } else { 0.0 };
+                    rig.tap(&mut mb, [sx * 0.24, 0.20, *lz], [sx * (0.54 + w), 0.0, *lz + w], 0.04, 0.016, dk);
                 }
             }
         }
         "crab" => {
-            ell(&mut mb, 0.0, 0.26, 0.0, 0.42, 0.20, 0.36, c1);
+            let sw = if m.alive { (ph * 9.0).sin() * 0.12 } else { 0.0 };
+            let bob = if m.alive { (ph * 4.5).sin().abs() * 0.02 } else { 0.0 };
+            rig.ell(&mut mb, [0.0, 0.26 + bob, 0.0], 0.42, 0.20, 0.36, c1);
+            rig.ell(&mut mb, [0.0, 0.33 + bob, 0.04], 0.30, 0.12, 0.26, c2);
             for sx in [-1.0f32, 1.0] {
-                mb.beam(off(sx * 0.12, 0.40, 0.18), off(sx * 0.14, 0.54, 0.20), 0.03 * sc, c1);
-                ell(&mut mb, sx * 0.14, 0.56, 0.21, 0.05, 0.05, 0.05, eye);
-                mb.beam(off(sx * 0.36, 0.24, 0.22), off(sx * 0.60, 0.28, 0.46), 0.05 * sc, c1);
-                ell(&mut mb, sx * 0.62, 0.30, 0.54, 0.14, 0.09, 0.16, c2);
-                for (k, lz) in [0.15f32, -0.05, -0.25].iter().enumerate() {
-                    let w = (ph * 9.0 + k as f32 * 1.7).sin() * 0.05;
-                    mb.beam(off(sx * 0.36, 0.18, *lz), off(sx * (0.62 + w), 0.02, *lz + w), 0.03 * sc, dk);
+                rig.tap(&mut mb, [sx * 0.12, 0.38 + bob, 0.16], [sx * 0.15, 0.54 + bob, 0.20], 0.03, 0.025, c1);
+                rig.ell(&mut mb, [sx * 0.15, 0.57 + bob, 0.21], 0.048, 0.048, 0.048, [0.05, 0.05, 0.06, 1.0]);
+                rig.ell(&mut mb, [sx * 0.155, 0.585 + bob, 0.235], 0.018, 0.018, 0.018, [1.0, 1.0, 1.0, 1.0]);
+                let ar = [sx * 0.34, 0.26 + bob, 0.20];
+                let el = [sx * 0.58, 0.30 + bob + sw * 0.3, 0.40];
+                let wr = [sx * 0.62, 0.34 + bob + sw * 0.5, 0.62];
+                rig.tap(&mut mb, ar, el, 0.06, 0.05, c1);
+                rig.tap(&mut mb, el, wr, 0.05, 0.04, c1);
+                rig.ell(&mut mb, [wr[0] + sx * 0.02, wr[1] + 0.02, wr[2] + 0.08], 0.15, 0.085, 0.19, c2);
+                rig.tap(&mut mb, [wr[0] + sx * 0.02, wr[1] + 0.02, wr[2] + 0.18], [wr[0] - sx * 0.02, wr[1], wr[2] + 0.36], 0.055, 0.012, c2);
+                for (k, lz) in [0.14f32, -0.04, -0.22].iter().enumerate() {
+                    let w = if m.alive { (ph * 9.0 + k as f32 * 1.7).sin() * 0.08 } else { 0.0 };
+                    rig.tap(&mut mb, [sx * 0.36, 0.18 + bob, *lz], [sx * (0.64 + w), 0.02, *lz + w], 0.036, 0.014, dk);
                 }
             }
         }
         _ => {
-            ell(&mut mb, 0.0, 0.35, 0.0, 0.4, 0.35, 0.4, c1);
+            rig.ell(&mut mb, [0.0, 0.35, 0.0], 0.40, 0.35, 0.40, c1);
         }
     }
     add_mb(out, mb);

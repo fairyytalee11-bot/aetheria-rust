@@ -1,7 +1,7 @@
 //! CPU preview of a 3D gameplay frame (world + sky + HUD). Desktop check only.
 
-use aetheria::game::Game;
-use aetheria::math::V3;
+use aetheria::game::{Attack, EKind, Enemy, Game};
+use aetheria::math::{Mat4, V2, V3};
 use aetheria::ui::{self, UiBatch};
 use std::io::Write;
 
@@ -281,8 +281,11 @@ fn tex_leaf(u: f32, v: f32) -> [f32; 3] {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let out = args.get(1).map(|s| s.as_str()).unwrap_or("dist/world.ppm");
-    let tod: f32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.72);
+    let mode0 = args.get(1).cloned().unwrap_or_default();
+    let showcase = mode0.starts_with("models") || mode0.starts_with("mobs");
+    let out_owned = if showcase { args.get(2).cloned().unwrap_or_else(|| "dist/showcase.ppm".to_string()) } else { args.get(1).cloned().unwrap_or_else(|| "dist/world.ppm".to_string()) };
+    let out = out_owned.as_str();
+    let tod: f32 = if showcase { args.get(3).and_then(|s| s.parse().ok()).unwrap_or(0.42) } else { args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.72) };
     let w = 900usize;
     let h = 420usize;
     let mut g = Game::new(None);
@@ -290,23 +293,29 @@ fn main() {
     g.set_title_seed(3);
     g.start_new_world();
     g.time_of_day = tod;
-    let px: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(29.0);
-    let pz: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(26.0);
-    let yaw: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.4);
-    let pitch: f32 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(0.12);
-    g.player.pos = V3::new(px, aetheria::world::floor_at(px, pz) + 0.05, pz);
-    for _ in 0..5 {
-        g.update(0.016);
-    }
-    g.cam_yaw = yaw;
-    g.cam_pitch = pitch;
-    g.update(0.016);
-    // Optional "fx" argument: start a sword swing so the trail, burst and ring show in the frame.
-    if args.get(7).map(|s| s.as_str()) == Some("fx") {
-        let hit = ui::game_buttons(g.w, g.h, 2).into_iter().find(|h| h.btn == ui::Btn::Attack).unwrap();
-        g.pointer_down(5, hit.cx(), hit.cy());
-        for _ in 0..7 {
+    if showcase {
+        let sx: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(88.0);
+        let sz: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(88.0);
+        setup_showcase(&mut g, &mode0, sx, sz);
+    } else {
+        let px: f32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(29.0);
+        let pz: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(26.0);
+        let yaw: f32 = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0.4);
+        let pitch: f32 = args.get(6).and_then(|s| s.parse().ok()).unwrap_or(0.12);
+        g.player.pos = V3::new(px, aetheria::world::floor_at(px, pz) + 0.05, pz);
+        for _ in 0..5 {
             g.update(0.016);
+        }
+        g.cam_yaw = yaw;
+        g.cam_pitch = pitch;
+        g.update(0.016);
+        // Optional "fx" argument: start a sword swing so the trail, burst and ring show in the frame.
+        if args.get(7).map(|s| s.as_str()) == Some("fx") {
+            let hit = ui::game_buttons(g.w, g.h, 2).into_iter().find(|h| h.btn == ui::Btn::Attack).unwrap();
+            g.pointer_down(5, hit.cx(), hit.cy());
+            for _ in 0..7 {
+                g.update(0.016);
+            }
         }
     }
 
@@ -382,6 +391,30 @@ fn main() {
             let fall = sstep(0.0, 0.06, v) * (1.0 - sstep(0.80, 1.0, v) * 0.5);
             let k = (streak * 0.6 + 0.4) * s * edge * fall;
             return [0.75 * k * c[0], 0.92 * k * c[1], 1.0 * k * c[2], edge * 0.85 * c[3]];
+        }
+        if mat > 15.5 {
+            // characters: soft wrap light with a cool sky rim, no ground grain
+            let nl = (norm.x * norm.x + norm.y * norm.y + norm.z * norm.z).sqrt();
+            let n = V3::new(norm.x / nl, norm.y / nl, norm.z / nl);
+            let vv = (cam - pos).norm();
+            let rim = (1.0 - n.dot(vv).clamp(0.0, 1.0)).max(0.0).powf(2.2);
+            let sd = n.x * pal.sun_dir.x + n.y * pal.sun_dir.y + n.z * pal.sun_dir.z;
+            let diff = sd.max(0.0);
+            let wrap = (sd * 0.55 + 0.45).max(0.0);
+            let sky = 0.5 + 0.5 * n.y;
+            let am = lerp(0.80, 1.0, sky) * 1.04;
+            let rimc = [0.60f32, 0.72, 0.96];
+            let dist = ((pos.x - cam.x).powi(2) + (pos.y - cam.y).powi(2) + (pos.z - cam.z).powi(2)).sqrt();
+            let mut f = ((dist - fog0) / (fog1 - fog0)).clamp(0.0, 1.0);
+            f = f * f * (3.0 - 2.0 * f);
+            let mut out = [0.0f32; 3];
+            for k in 0..3 {
+                let mut v = c[k] * (pal.ambient[k] * am * 0.92 + pal.sun_color[k] * (diff * 0.60 + wrap * 0.34));
+                v += (rimc[k] * 0.42 + pal.sun_color[k] * 0.25) * rim * 0.34;
+                v = v.max(c[k] * 0.32);
+                out[k] = v * (1.0 - f) + pal.fog[k] * f;
+            }
+            return [out[0], out[1], out[2], c[3]];
         }
         if mat > 14.5 {
             // crystal: fresnel rim, sun glint and a slow inner pulse
@@ -521,12 +554,193 @@ fn main() {
     }
     let _ = (sky_len, alpha.len());
 
-    // HUD over the world
-    let mut hud = UiBatch::new();
-    g.build_ui(&mut hud);
-    cv.draw_ui(&hud.v[..]);
+    // HUD over the world (skipped in model showcase frames)
+    let showcase = std::env::args().nth(1).map(|m| m.starts_with("models") || m.starts_with("mobs")).unwrap_or(false);
+    if !showcase {
+        let mut hud = UiBatch::new();
+        g.build_ui(&mut hud);
+        cv.draw_ui(&hud.v[..]);
+    }
     let _ = sky_len;
     let _ = alpha.len();
     cv.write_ppm(out);
     println!("wrote {} ({} opaque, {} alpha, {} glow verts)", out, opaque.len(), alpha.len(), glow.len());
+}
+
+// ---- model showcase scenes (desktop previews for characters and wildlife) ----
+
+fn showcase_row(g: &mut Game, cx: f32, cz: f32, list: &[(usize, f32)], dz: f32) -> f32 {
+    let widths: Vec<f32> = list.iter().map(|(si, _)| aetheria::mobs::SPECIES[*si].size * 0.9 + 0.35).collect();
+    let total: f32 = widths.iter().sum();
+    let mut cur = cx - total * 0.5;
+    let pi = std::f32::consts::PI;
+    for (i, (si, dy)) in list.iter().enumerate() {
+        let x = cur + widths[i] * 0.5;
+        cur += widths[i];
+        let z = cz + (i % 2) as f32 * dz;
+        let y = aetheria::world::floor_at(x, z) + *dy;
+        let mut rnd = || 0.37f32;
+        let mut m = aetheria::mobs::spawn(*si, x, z, y, &mut rnd);
+        m.yaw = pi;
+        m.phase = 0.7 + i as f32 * 0.83;
+        m.scale = aetheria::mobs::SPECIES[*si].size;
+        m.st = aetheria::mobs::ST_CHASE;
+        m.pos.y = y;
+        m.alive = true;
+        g.mobs.push(m);
+    }
+    total
+}
+
+fn showcase_enemy(kind: EKind, x: f32, z: f32, yaw: f32, anim: f32, windup: f32) -> Enemy {
+    let y = aetheria::world::floor_at(x, z) + 0.02;
+    let sc = match kind {
+        EKind::Brute => 1.42,
+        EKind::Shaman => 0.92,
+        _ => 1.0,
+    };
+    Enemy {
+        key: (-1, -1),
+        kind,
+        pos: V3::new(x, y, z),
+        home: V2::new(x, z),
+        yaw,
+        hp: 60.0,
+        max_hp: 60.0,
+        lvl: 1,
+        radius: 0.5 * sc,
+        height: 1.8 * sc,
+        speed: 3.0,
+        dmg: 10.0,
+        xp: 10,
+        alive: true,
+        respawn: 0.0,
+        atk_cd: 0.0,
+        windup,
+        attack_range: 2.0,
+        hurt_t: 0.0,
+        stun_t: 0.0,
+        slow_t: 0.0,
+        anim,
+        seed: 1,
+        chasing: true,
+        knock: V2::default(),
+        wander_t: 0.0,
+        wander_ang: 0.0,
+        wander_move: false,
+    }
+}
+
+fn setup_showcase(g: &mut Game, mode: &str, px: f32, pz: f32) {
+    let pi = std::f32::consts::PI;
+    g.player.pos = V3::new(px, aetheria::world::floor_at(px, pz) + 0.05, pz);
+    for _ in 0..4 {
+        g.update(0.016);
+    }
+    g.enemies.clear();
+    g.mobs.clear();
+    g.loot.clear();
+    g.projectiles.clear();
+    let mut target = V3::new(px, g.player.pos.y + 1.1, pz);
+    let mut dist = 5.2f32;
+    let mut pitch = 0.06f32;
+    let mut yaw = 0.0f32;
+    let gy = |x: f32, z: f32| aetheria::world::floor_at(x, z);
+    match mode {
+        "models" => {
+            g.player.yaw = pi;
+            g.player.anim_t = 0.17;
+            g.player.attack = Some(Attack { kind: 1, t: 0.15, dur: 0.38, hit_t: 0.0, hit_done: false });
+            g.player.vel = V3::ZERO;
+            g.player.on_ground = true;
+            g.enemies.push(showcase_enemy(EKind::Shaman, px - 4.15, pz + 0.35, pi, 1.3, 0.0));
+            g.enemies.push(showcase_enemy(EKind::Brute, px - 2.55, pz + 0.05, pi, 0.4, 0.0));
+            g.enemies.push(showcase_enemy(EKind::Raider, px + 1.55, pz + 0.15, pi, 0.2, 0.0));
+            g.enemies.push(showcase_enemy(EKind::Wisp, px + 2.75, pz + 0.55, pi, 0.6, 0.0));
+            g.enemies.last_mut().unwrap().pos.y = gy(px + 2.75, pz + 0.55) + 1.25;
+            let ex = px + 4.15;
+            let ez = pz + 0.95;
+            g.elder = V2::new(ex, ez);
+            target = V3::new(px - 0.10, gy(px, pz) + 1.05, pz + 0.2);
+            dist = 6.4;
+            pitch = 0.05;
+            yaw = 0.0;
+        }
+        "models_back" => {
+            g.player.yaw = pi;
+            g.player.anim_t = 0.19;
+            g.player.vel = V3::new(0.0, 0.0, -4.5);
+            g.player.on_ground = true;
+            g.enemies.push(showcase_enemy(EKind::Raider, px + 1.15, pz - 2.5, -pi * 0.78, 0.2, 0.0));
+            g.enemies.push(showcase_enemy(EKind::Brute, px + 2.55, pz - 3.3, -pi * 0.70, 0.6, 0.0));
+            let ex = px - 2.1;
+            let ez = pz - 1.8;
+            g.elder = V2::new(ex, ez);
+            target = V3::new(px + 0.45, gy(px, pz) + 1.20, pz - 1.1);
+            dist = 4.6;
+            pitch = 0.13;
+            yaw = pi + 0.36;
+        }
+        "mobs" => {
+            let list = [(0usize, 0.0f32), (1, 0.0), (2, 0.0), (3, 0.0), (5, 0.0), (6, 0.0), (18, 0.0)];
+            g.player.pos = V3::new(px, gy(px, pz - 9.0) + 0.05, pz - 9.0);
+            let w = showcase_row(g, px, pz, &list, 0.45);
+            let _ = w;
+            target = V3::new(px, gy(px, pz) + 0.95, pz + 0.25);
+            dist = 7.8;
+            pitch = 0.15;
+            yaw = 0.0;
+        }
+        "mobs2" => {
+            let list = [(7usize, 0.0f32), (8, 0.0), (9, 0.0), (10, 0.0), (11, 0.0), (12, 0.0), (13, 0.0), (14, 0.0), (15, 0.0), (16, 0.0), (17, 0.0)];
+            g.player.pos = V3::new(px, gy(px, pz - 9.0) + 0.05, pz - 9.0);
+            showcase_row(g, px, pz, &list, 0.40);
+            target = V3::new(px, gy(px, pz) + 0.52, pz + 0.22);
+            dist = 6.6;
+            pitch = 0.16;
+            yaw = 0.0;
+        }
+        "mobs3" => {
+            let list = [(20usize, 0.72f32), (21, 0.85), (22, 0.85), (23, 0.82), (24, 0.82), (25, 0.82), (27, 0.62), (26, 0.62)];
+            g.player.pos = V3::new(px, gy(px, pz - 9.0) + 0.05, pz - 9.0);
+            showcase_row(g, px, pz, &list, 0.35);
+            target = V3::new(px, gy(px, pz) + 0.72, pz + 0.2);
+            dist = 5.2;
+            pitch = 0.14;
+            yaw = 0.0;
+        }
+        "mobs4" => {
+            let list = [(28usize, 0.9f32), (30, 1.1), (32, 1.2), (33, 1.0), (36, 0.55), (37, 0.55), (38, 0.55), (31, 1.45)];
+            g.player.pos = V3::new(px, gy(px, pz - 10.0) + 0.05, pz - 10.0);
+            showcase_row(g, px, pz, &list, 0.45);
+            target = V3::new(px, gy(px, pz) + 1.0, pz + 0.2);
+            dist = 7.0;
+            pitch = 0.15;
+            yaw = 0.0;
+        }
+        "mobs5" => {
+            let list = [(35usize, 0.55f32), (39, 0.6), (40, 0.6), (41, 0.6), (43, 0.8), (42, 1.1)];
+            g.player.pos = V3::new(px, gy(px, pz - 10.0) + 0.05, pz - 10.0);
+            showcase_row(g, px, pz, &list, 0.45);
+            target = V3::new(px, gy(px, pz) + 0.75, pz + 0.2);
+            dist = 6.6;
+            pitch = 0.15;
+            yaw = 0.0;
+        }
+        _ => {}
+    }
+    let aspect = g.w / g.h.max(1.0);
+    let dir = V3::new(yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+    let mut eye = target - dir * dist;
+    let min_y = gy(eye.x, eye.z).max(0.3) + 0.9;
+    if eye.y < min_y {
+        eye.y = min_y;
+    }
+    g.cam_yaw = yaw;
+    g.cam_pitch = pitch;
+    g.cam_pos = eye;
+    g.cam_target = target;
+    g.view = Mat4::look_at(eye, target, V3::UP);
+    g.proj = Mat4::perspective(62f32.to_radians(), aspect, 0.12, 2600.0);
+    g.view_proj = g.proj.mul(&g.view);
 }

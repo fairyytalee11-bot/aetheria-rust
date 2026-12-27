@@ -106,7 +106,10 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
   the roaming colossi, the HTML JSON v2 save format, the title graphics preset, the pre-render time and the
   HTML-only save fields (`elixir`, `cyc`/`auto`, `view`, `snd`, `safe`, `skx`). It also has dungeon guardians
   at ruins, the World Tree teleport to Dawnrest, terrain deformations from `def`, and enemy HP bars. The HTML
-  models, animations and effects are still rendered in a simpler procedural style. Saves made by the HTML game
+  models, animations and effects are still rendered in a simpler procedural style. The player, goblins, wisp,
+  village elder and the 44 wild species now have jointed low-poly bodies with walk, swing, flap, swim and
+  tail poses and a softer cloth/skin/fur shading pass with a sky rim light, but they are not the HTML meshes.
+  Saves made by the HTML game
   load and round-trip the extra fields, including `def` (terrain deformations) and `skx` (skill cooldowns).
 - Only touch is supported. There is no keyboard, gamepad or mouse mapping.
 - The title screen has the world size, flying-island density, graphics preset, deep graphics panel and
@@ -139,6 +142,9 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 cargo run --bin aetheria-sim                    # short game loop smoke run
 cargo test --test gameplay                      # gameplay tests
 cargo run --bin ui_preview -- game out.ppm 900 420
+cargo run --release --bin world_preview -- dist/p_day.ppm 0.42 29 26 1.9 0.10   # world + HUD frame
+cargo run --release --bin world_preview -- models dist/models.ppm 0.42            # model showcase frames:
+#   models, models_back, mobs, mobs2, mobs3, mobs4, mobs5   (optional x z after the time of day)
 python3 tools/ppm2png.py out.ppm                # make out.png without extra Python packages
 ```
 
@@ -156,7 +162,7 @@ python3 tools/ppm2png.py out.ppm                # make out.png without extra Pyt
 | `src/math.rs` | Vectors, 4x4 matrices and easing helpers |
 | `src/render.rs` (Android only) | OpenGL ES 2.0 renderer, shaders, chunk streaming, dynamic models |
 | `src/android.rs` (Android only) | NativeActivity callbacks, EGL setup, input, game thread |
-| `src/bin/sim.rs`, `src/bin/ui_preview.rs` | Host smoke test and CPU UI preview |
+| `src/bin/sim.rs`, `src/bin/ui_preview.rs`, `src/bin/world_preview.rs` | Host smoke test, CPU UI preview and CPU world/model preview |
 | `tests/gameplay.rs` | Host gameplay tests driven through the touch input path |
 | `build-android.sh`, `AndroidManifest.xml`, `res/` | APK build script, manifest and vector icon |
 | `.github/workflows/android.yml` | GitHub Actions build, test, artifact and release workflow |
