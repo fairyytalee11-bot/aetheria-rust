@@ -20,8 +20,20 @@ pub fn draw_sky(g: &Game, ui: &mut UiBatch) {
     let (w, h) = (g.w, g.h);
     let s = ui::ui_scale(w, h);
     let pal = &g.sky;
-    let mid = h * 0.60;
-    // 2D sky gradient dropped: the 3D sky sphere covers the view now.
+    let mid = h * 0.62;
+    // Vertical gradient: zenith to horizon, then soft haze down to the ground.
+    let top = [pal.top[0], pal.top[1], pal.top[2], 1.0];
+    let hor = [pal.horizon[0], pal.horizon[1], pal.horizon[2], 1.0];
+    let fog = [pal.fog[0], pal.fog[1], pal.fog[2], 1.0];
+    ui.gradient_rect(0.0, 0.0, w, mid, top, hor);
+    ui.gradient_rect(0.0, mid, w, h - mid, hor, fog);
+
+    // Sun and moon follow the same time-of-day angle as the world light.
+    let ang = (g.time_of_day.rem_euclid(1.0) - 0.25) * std::f32::consts::TAU;
+    let (sy, sx) = ang.sin_cos();
+    let sun_x = w * (0.5 + sx * 0.40);
+    let sun_y = mid * (1.02 - sy.max(-0.2) * 0.86);
+
     // Stars at night.
     if pal.star_alpha > 0.02 {
         for i in 0..110 {
@@ -35,18 +47,48 @@ pub fn draw_sky(g: &Game, ui: &mut UiBatch) {
         }
     }
 
-    // Sun and moon follow the same time-of-day angle as the world light.
-    let ang = (g.time_of_day.rem_euclid(1.0) - 0.25) * std::f32::consts::TAU;
-    let (sy, sx) = ang.sin_cos();
-    let s = ui::ui_scale(w, h);
+    // Wide warm bloom around the sun near the horizon.
+    if sy > -0.30 {
+        let glow = clamp(sy.max(0.0) + 0.25, 0.0, 1.0);
+        let sc = pal.sun_color;
+        let gr = 0.25 + 0.75 * pal.star_alpha.min(1.0);
+        let _ = gr;
+        for (rx, ry, a) in [(0.62f32, 0.20f32, 0.10f32), (0.42, 0.13, 0.14), (0.26, 0.085, 0.20)] {
+            ui.ellipse(sun_x, sun_y, w * rx, h * ry, [sc[0] * 0.9 + 0.10, sc[1] * 0.75 + 0.14, sc[2] * 0.62 + 0.16, a * glow], 28);
+        }
+    }
+
+    // Soft painted cloud banks that drift slowly across the sky.
+    let dark_sky = pal.star_alpha > 0.35;
+    let cloud_col = if dark_sky {
+        [0.46, 0.52, 0.70]
+    } else {
+        [lerp_sky(pal.horizon[0], 1.0, 0.55), lerp_sky(pal.horizon[1], 1.0, 0.45), lerp_sky(pal.horizon[2], 1.0, 0.42)]
+    };
+    let drift = g.time * 0.0032 + g.time_of_day * 0.7;
+    for c in 0..8 {
+        let fi = c as f32;
+        let fx = (fi * 0.173 + 0.07 + drift * (0.6 + (c % 3) as f32 * 0.25)).rem_euclid(1.0);
+        let cx = fx * w * 1.2 - w * 0.1;
+        let cy = mid * (0.14 + (c % 4) as f32 * 0.115) + (fi * 1.7).sin() * mid * 0.02;
+        let cw = w * (0.10 + (c % 3) as f32 * 0.045);
+        let ch = h * (0.014 + (c % 2) as f32 * 0.007);
+        let a = if dark_sky { 0.09 } else { 0.19 };
+        ui.ellipse(cx, cy, cw, ch, [cloud_col[0], cloud_col[1], cloud_col[2], a], 22);
+        ui.ellipse(cx - cw * 0.38, cy + ch * 0.55, cw * 0.62, ch * 0.8, [cloud_col[0], cloud_col[1], cloud_col[2], a * 0.8], 18);
+        ui.ellipse(cx + cw * 0.42, cy + ch * 0.40, cw * 0.55, ch * 0.7, [cloud_col[0], cloud_col[1], cloud_col[2], a * 0.75], 18);
+        ui.ellipse(cx + cw * 0.10, cy - ch * 0.45, cw * 0.45, ch * 0.75, [cloud_col[0], cloud_col[1], cloud_col[2], a * 0.65], 16);
+    }
+
     if sy > -0.10 {
-        let x = w * (0.5 + sx * 0.37);
-        let y = mid * (1.02 - sy.max(0.0) * 0.86);
+        let x = sun_x;
+        let y = sun_y;
         let r = (15.0 + 9.0 * (1.0 - sy.max(0.0))) * s;
         let sc = pal.sun_color;
-        ui.circle(x, y, r * 3.0, [sc[0], sc[1] * 0.85, sc[2] * 0.62, 0.10], 24);
-        ui.circle(x, y, r * 1.8, [sc[0], sc[1] * 0.85, sc[2] * 0.62, 0.16], 20);
-        ui.circle(x, y, r, [1.0, 0.94, 0.76, 0.95], 24);
+        ui.circle(x, y, r * 4.2, [sc[0], sc[1] * 0.85, sc[2] * 0.62, 0.07], 28);
+        ui.circle(x, y, r * 2.6, [sc[0], sc[1] * 0.85, sc[2] * 0.62, 0.12], 24);
+        ui.circle(x, y, r * 1.7, [sc[0], sc[1] * 0.88, sc[2] * 0.66, 0.18], 22);
+        ui.circle(x, y, r, [1.0, 0.94, 0.78, 0.96], 24);
     }
     if sy < 0.10 {
         let x = w * (0.5 - sx * 0.34);
@@ -56,6 +98,10 @@ pub fn draw_sky(g: &Game, ui: &mut UiBatch) {
         ui.circle(x, y, r, [0.90, 0.94, 1.0, 0.92], 24);
         ui.circle(x + r * 0.38, y - r * 0.22, r * 0.84, [pal.top[0] * 0.7 + 0.04, pal.top[1] * 0.7 + 0.05, pal.top[2] * 0.7 + 0.10, 1.0], 20);
     }
+}
+
+fn lerp_sky(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
 }
 
 pub fn draw_ui(g: &Game, ui: &mut UiBatch) {
@@ -80,7 +126,7 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
 
     // Pre-render wait: scrim, progress bar and seconds left.
     if let Some(p) = &g.prerender {
-        ui.rect(0.0, 0.0, w, h, rgba(0x050912, 0.78));
+        ui.rect(0.0, 0.0, w, h, rgba(0x120C06, 0.78));
         let pw = (420.0 * s).min(w - 28.0);
         let ph = 132.0 * s;
         let px = (w - pw) * 0.5;
@@ -97,8 +143,8 @@ fn draw_title(g: &Game, ui: &mut UiBatch) {
     }
 
     // Soft darkening at the top and bottom keeps the logo readable over bright skies.
-    ui.gradient_rect(0.0, 0.0, w, h * 0.30, rgba(0x050912, 0.56), rgba(0x050912, 0.0));
-    ui.gradient_rect(0.0, h * 0.62, w, h * 0.38, rgba(0x050912, 0.0), rgba(0x050912, 0.70));
+    ui.gradient_rect(0.0, 0.0, w, h * 0.30, rgba(0x120C06, 0.56), rgba(0x120C06, 0.0));
+    ui.gradient_rect(0.0, h * 0.62, w, h * 0.38, rgba(0x120C06, 0.0), rgba(0x120C06, 0.70));
 
     // Logo.
     let tsize = (52.0 * s).min(w * 0.09).min(h * 0.155);
@@ -235,7 +281,7 @@ fn tx(_s: &str, _size: f32) -> f32 {
 fn draw_pause(g: &Game, ui: &mut UiBatch) {
     let (w, h) = (g.w, g.h);
     let s = ui::ui_scale(w, h);
-    ui.rect(0.0, 0.0, w, h, rgba(0x050912, 0.68));
+    ui.rect(0.0, 0.0, w, h, rgba(0x120C06, 0.68));
     let pw = (424.0 * s).min(w - 20.0);
     let px = (w - pw) * 0.5;
     ui.panel(px, 8.0 * s, pw, h - 16.0 * s, 18.0 * s);
@@ -333,11 +379,11 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
     ui.text(tx0 + 12.0 * s, row_y, 9.6 * s, GOLD, &format!("{}", p.gold));
     let ph = ui::potion_hit(w, h);
     let pot_on = p.pots > 0 && p.potion_cd <= 0.0 && p.hp < max_hp - 0.5;
-    ui.rounded_rect(ph.x, ph.y, ph.w, ph.h, 7.0 * s, if pot_on { rgba(0x7A2A3A, 0.88) } else { rgba(0x1A2238, 0.7) });
+    ui.rounded_rect(ph.x, ph.y, ph.w, ph.h, 7.0 * s, if pot_on { rgba(0x7A2A3A, 0.88) } else { rgba(0x241A10, 0.7) });
     ui.rect_outline(ph.x, ph.y, ph.w, ph.h, 1.0, if pot_on { rgba(0xFF9AA8, 0.65) } else { rgba(0xFFFFFF, 0.14) });
     ui.text_centered(ph.cx(), ph.cy() - 4.3 * s, 8.0 * s, if pot_on { [1.0, 0.92, 0.92, 1.0] } else { MUTED }, &format!("POTION X{}", p.pots));
     let vh = ui::view_hit(w, h);
-    ui.rounded_rect(vh.x, vh.y, vh.w, vh.h, 7.0 * s, rgba(0x1A2238, 0.7));
+    ui.rounded_rect(vh.x, vh.y, vh.w, vh.h, 7.0 * s, rgba(0x241A10, 0.7));
     ui.rect_outline(vh.x, vh.y, vh.w, vh.h, 1.0, rgba(0xFFFFFF, 0.14));
     ui.text_centered(vh.cx(), vh.cy() - 4.3 * s, 8.0 * s, MUTED, &format!("VIEW {}", g.cam_view));
     let kt = format!("KILLS {}", p.kills);
@@ -349,7 +395,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         if hit.btn == Btn::Pause {
             ui.circle(hit.cx(), hit.cy() + 1.5 * s, hit.r(), rgba(0x000000, 0.3), 22);
             ui.circle(hit.cx(), hit.cy(), hit.r(), rgba(0xFFECBE, 0.35), 22);
-            ui.circle(hit.cx(), hit.cy(), hit.r() - 1.3 * s, rgba(0x121C34, 0.78), 22);
+            ui.circle(hit.cx(), hit.cy(), hit.r() - 1.3 * s, rgba(0x241A10, 0.78), 22);
             for k in [-1.0f32, 0.0, 1.0] {
                 ui.rect(hit.cx() - 7.0 * s, hit.cy() + k * 5.0 * s - 1.0 * s, 14.0 * s, 2.2 * s, TX);
             }
@@ -366,7 +412,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
     let pillw = (lw + 28.0 * s).max(110.0 * s);
     let pillx = w * 0.5 - pillw * 0.5;
     ui.rounded_rect(pillx, 10.0 * s, pillw, 23.0 * s, 11.0 * s, rgba(0xFFECBE, 0.22));
-    ui.rounded_rect(pillx + 1.0, 11.0 * s, pillw - 2.0, 21.0 * s, 10.0 * s, rgba(0x0C1428, 0.72));
+    ui.rounded_rect(pillx + 1.0, 11.0 * s, pillw - 2.0, 21.0 * s, 10.0 * s, rgba(0x1E140C, 0.72));
     ui.text_centered_shadow(w * 0.5, 15.2 * s, 10.5 * s, GOLD, &loc_up, true);
     let objective = match g.quest {
         0 => "TALK TO ELDER MAREN AT DAWNREST".to_string(),
@@ -394,7 +440,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         let tw = 200.0 * s;
         let tx = w * 0.5 - tw * 0.5;
         let ty = 51.0 * s;
-        ui.rounded_rect(tx - 8.0 * s, ty - 2.0 * s, tw + 16.0 * s, 24.0 * s, 9.0 * s, rgba(0x0C1428, 0.58));
+        ui.rounded_rect(tx - 8.0 * s, ty - 2.0 * s, tw + 16.0 * s, 24.0 * s, 9.0 * s, rgba(0x1E140C, 0.58));
         ui.text_centered_shadow(w * 0.5, ty + 1.0 * s, 8.2 * s, [1.0, 0.82, 0.76, 1.0], &format!("{}  LV {}", e.kind.name(), e.lvl), false);
         ui.bar(tx, ty + 12.0 * s, tw, 6.5 * s, e.hp / e.max_hp, rgba(0xE94B58, 1.0), rgba(0xFF9AA8, 1.0));
     }
@@ -422,12 +468,12 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
             }
             Btn::Jump => {
                 let hold = g.is_button_held(Btn::Jump);
-                circle_button(ui, &hit, s, if hold { rgba(0xFFD98A, 0.88) } else { rgba(0x121C34, 0.72) }, TX);
+                circle_button(ui, &hit, s, if hold { rgba(0xFFD98A, 0.88) } else { rgba(0x241A10, 0.72) }, TX);
                 ui.text_centered(cx, cy - 11.0 * s, 9.0 * s, TX, "JUMP");
                 ui.text_centered(cx, cy + 2.0 * s, 6.6 * s, if p.fly { GOLD } else { MUTED }, if p.fly { "RISE" } else { "HOP" });
             }
             Btn::Dodge => {
-                circle_button(ui, &hit, s, rgba(0x121C34, 0.72), TX);
+                circle_button(ui, &hit, s, rgba(0x241A10, 0.72), TX);
                 ui.text_centered(cx, cy - 12.0 * s, 8.8 * s, TX, "DODGE");
                 if p.dodge_cd > 0.0 {
                     let frac = (p.dodge_cd / 0.85).clamp(0.0, 1.0);
@@ -449,7 +495,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
                 let charging = g.charge.filter(|(e, _, _)| *e == p.el);
                 ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.35), 28);
                 ui.circle(cx, cy, r, [c[0], c[1], c[2], 0.85 * alpha], 28);
-                ui.circle(cx, cy, r - 2.0 * s, if sk.super_skill { rgba(0x4E2E18, 0.85) } else { rgba(0x101A30, 0.80) }, 28);
+                ui.circle(cx, cy, r - 2.0 * s, if sk.super_skill { rgba(0x4E2E18, 0.85) } else { rgba(0x1E140C, 0.80) }, 28);
                 let tiny = if locked { "LOCKED".to_string() } else { format!("{} MP", sk.mp as i32) };
                 let bottom = if locked { "LV 8" } else if sk.super_skill { "SUPER" } else { "SKILL" };
                 ui.text_centered(cx, cy - 16.0 * s, 6.0 * s, [c[0] * 0.75 + 0.25, c[1] * 0.75 + 0.25, c[2] * 0.75 + 0.25, alpha], sk.name);
@@ -462,7 +508,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
                 } else if cd > 0.0 {
                     let frac = (cd / cd_max.max(0.1)).clamp(0.0, 1.0);
                     ui.arc(cx, cy, r - 2.2 * s, -std::f32::consts::FRAC_PI_2, -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac, 3.0 * s, rgba(0xFFFFFF, 0.75), 30);
-                    ui.circle(cx, cy, r - 4.0 * s, rgba(0x050912, 0.50), 26);
+                    ui.circle(cx, cy, r - 4.0 * s, rgba(0x120C06, 0.50), 26);
                     ui.text_centered(cx, cy - 5.0 * s, 11.5 * s, TX, &format!("{:.1}", cd));
                 }
             }
@@ -470,17 +516,17 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
                 let c = elem.color;
                 ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.35), 24);
                 ui.circle(cx, cy, r, [c[0], c[1], c[2], 0.88], 24);
-                ui.circle(cx, cy, r - 2.0 * s, rgba(0x101A30, 0.80), 24);
+                ui.circle(cx, cy, r - 2.0 * s, rgba(0x1E140C, 0.80), 24);
                 ui.text_centered(cx, cy - 11.0 * s, 7.6 * s, [c[0] * 0.75 + 0.25, c[1] * 0.75 + 0.25, c[2] * 0.75 + 0.25, 1.0], elem.name);
                 ui.text_centered(cx, cy + 2.0 * s, 6.4 * s, MUTED, "NEXT SKILL");
             }
             Btn::Fly => {
-                circle_button(ui, &hit, s, if p.fly { rgba(0xFFD98A, 0.88) } else { rgba(0x121C34, 0.72) }, if p.fly { DARK } else { TX });
+                circle_button(ui, &hit, s, if p.fly { rgba(0xFFD98A, 0.88) } else { rgba(0x241A10, 0.72) }, if p.fly { DARK } else { TX });
                 ui.text_centered(cx, cy - 10.0 * s, 8.8 * s, if p.fly { DARK } else { TX }, "FLY");
                 ui.text_centered(cx, cy + 2.5 * s, 6.4 * s, if p.fly { DARK } else { MUTED }, if p.fly { "ON" } else { "OFF" });
             }
             Btn::Sprint => {
-                circle_button(ui, &hit, s, if p.sprint { rgba(0xFFD98A, 0.88) } else { rgba(0x121C34, 0.72) }, if p.sprint { DARK } else { TX });
+                circle_button(ui, &hit, s, if p.sprint { rgba(0xFFD98A, 0.88) } else { rgba(0x241A10, 0.72) }, if p.sprint { DARK } else { TX });
                 ui.text_centered(cx, cy - 10.0 * s, 8.4 * s, if p.sprint { DARK } else { TX }, "SPRINT");
                 ui.text_centered(cx, cy + 2.5 * s, 6.4 * s, if p.sprint { DARK } else { MUTED }, if p.sprint { "ON" } else { "OFF" });
             }
@@ -488,7 +534,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
                 let c = elem.color;
                 ui.circle(cx, cy + 2.0 * s, r, rgba(0x000000, 0.35), 24);
                 ui.circle(cx, cy, r, [c[0], c[1], c[2], 0.88], 24);
-                ui.circle(cx, cy, r - 2.0 * s, rgba(0x101A30, 0.80), 24);
+                ui.circle(cx, cy, r - 2.0 * s, rgba(0x1E140C, 0.80), 24);
                 ui.text_centered(cx, cy - 11.0 * s, 8.4 * s, [c[0] * 0.75 + 0.25, c[1] * 0.75 + 0.25, c[2] * 0.75 + 0.25, 1.0], elem.name);
                 ui.text_centered(cx, cy + 2.0 * s, 6.5 * s, MUTED, "ELEMENT");
             }
@@ -582,7 +628,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         let bh = 5.0 * s;
         let bx = sp.x - bw * 0.5;
         let by = sp.y - 14.0 * s;
-        ui.rounded_rect(bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0, 3.0 * s, rgba(0x0C1428, 0.85));
+        ui.rounded_rect(bx - 1.0, by - 1.0, bw + 2.0, bh + 2.0, 3.0 * s, rgba(0x1E140C, 0.85));
         ui.rounded_rect(bx, by, bw, bh, 2.5 * s, rgba(0x2A1018, 0.9));
         ui.rounded_rect(bx, by, bw * frac, bh, 2.5 * s, rgba(0xE04040, 0.95));
         if frac > 0.15 {
@@ -598,7 +644,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         let bw = tw + 26.0 * s;
         let bx = w * 0.5 - bw * 0.5;
         ui.rounded_rect(bx, ty, bw, 23.0 * s, 11.0 * s, rgba(0xFFECBE, 0.20 * a));
-        ui.rounded_rect(bx + 1.0, ty + 1.0, bw - 2.0, 21.0 * s, 10.0 * s, rgba(0x0C1428, 0.80 * a));
+        ui.rounded_rect(bx + 1.0, ty + 1.0, bw - 2.0, 21.0 * s, 10.0 * s, rgba(0x1E140C, 0.80 * a));
         ui.text_centered(w * 0.5, ty + 5.6 * s, 9.0 * s, white_a(0.95 * a), msg);
         ty += 26.0 * s;
     }
@@ -610,8 +656,8 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         let by = h * 0.29;
         let ts = 27.0 * s;
         // shadow band
-        ui.gradient_rect(0.0, by - 8.0 * s, w, 62.0 * s, rgba(0x050912, 0.0), rgba(0x050912, 0.34 * a));
-        ui.gradient_rect(0.0, by + 54.0 * s, w, 26.0 * s, rgba(0x050912, 0.34 * a), rgba(0x050912, 0.0));
+        ui.gradient_rect(0.0, by - 8.0 * s, w, 62.0 * s, rgba(0x120C06, 0.0), rgba(0x120C06, 0.34 * a));
+        ui.gradient_rect(0.0, by + 54.0 * s, w, 26.0 * s, rgba(0x120C06, 0.34 * a), rgba(0x120C06, 0.0));
         ui.text_centered_shadow(w * 0.5, by, ts, [1.0, 0.89, 0.63, a], &g.banner_title, true);
         if !g.banner_sub.is_empty() {
             ui.text_centered_shadow(w * 0.5, by + ts + 9.0 * s, 9.4 * s, white_a(0.9 * a), &g.banner_sub, false);
@@ -771,7 +817,7 @@ fn draw_minimap(g: &Game, ui: &mut UiBatch) {
 fn draw_dialogue(g: &Game, ui: &mut UiBatch) {
     let (w, h) = (g.w, g.h);
     let s = ui::ui_scale(w, h);
-    ui.rect(0.0, 0.0, w, h, rgba(0x050912, 0.55));
+    ui.rect(0.0, 0.0, w, h, rgba(0x120C06, 0.55));
     let r = ui::dialogue_rects(w, h);
     ui.panel(r.x, r.y, r.w, r.h, 18.0 * s);
 

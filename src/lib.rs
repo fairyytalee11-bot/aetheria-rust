@@ -13,5 +13,8 @@ pub mod world;
 
 #[cfg(target_os = "android")]
 pub mod android;
-#[cfg(target_os = "android")]
+#[cfg(not(target_os = "android"))]
+pub mod android {
+    pub fn log(_msg: &str) {}
+}
 pub mod render;

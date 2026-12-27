@@ -297,6 +297,23 @@ impl UiBatch {
             );
         }
     }
+    /// Filled ellipse (a scaled circle), used for soft clouds and glows.
+    pub fn ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, col: [f32; 4], segs: usize) {
+        if rx <= 0.0 || ry <= 0.0 {
+            return;
+        }
+        let n = segs.max(3);
+        for i in 0..n {
+            let a0 = std::f32::consts::TAU * i as f32 / n as f32;
+            let a1 = std::f32::consts::TAU * (i + 1) as f32 / n as f32;
+            self.tri(
+                [cx, cy],
+                [cx + a0.cos() * rx, cy + a0.sin() * ry],
+                [cx + a1.cos() * rx, cy + a1.sin() * ry],
+                col,
+            );
+        }
+    }
     pub fn ring(&mut self, cx: f32, cy: f32, r_out: f32, r_in: f32, col: [f32; 4], segs: usize) {
         let n = segs.max(3);
         for i in 0..n {
@@ -357,14 +374,12 @@ impl UiBatch {
         }
     }
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        let border = rgba(0xFFECBE, 0.26);
-        let bg = rgba(0x10182C, 0.72);
-        let bg2 = rgba(0x1C2844, 0.72);
-        self.rounded_rect(x + 1.0, y + 2.0, w, h, r, rgba(0x000000, 0.28));
+        let border = rgba(0xE9B95E, 0.90);
+        let bg = rgba(0x2B1D11, 0.88);
+        self.rounded_rect(x + 1.0, y + 2.0, w, h, r, rgba(0x000000, 0.30));
         self.rounded_rect(x, y, w, h, r, border);
-        self.rounded_rect(x + 1.2, y + 1.2, w - 2.4, h - 2.4, (r - 1.2).max(0.0), bg);
-        self.rounded_rect(x + 1.2, y + 1.2, w - 2.4, (h - 2.4) * 0.45, (r - 1.2).max(0.0), rgba(0xFFFFFF, 0.035));
-        let _ = bg2;
+        self.rounded_rect(x + 1.4, y + 1.4, w - 2.8, h - 2.8, (r - 1.4).max(0.0), bg);
+        self.rounded_rect(x + 1.4, y + 1.4, w - 2.8, (h - 2.8) * 0.45, (r - 1.4).max(0.0), rgba(0xFFE0A0, 0.06));
     }
     pub fn gold_button(&mut self, hit: &Hit, r: f32) {
         self.rounded_rect(hit.x, hit.y + 1.5, hit.w, hit.h, r, rgba(0x000000, 0.35));
@@ -378,9 +393,9 @@ impl UiBatch {
             self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xFFD98A, 0.90));
             self.rounded_rect(hit.x + 1.4, hit.y + 1.4, hit.w - 2.8, hit.h * 0.42, (r - 1.4).max(0.0), rgba(0xFFF5CE, 0.45));
         } else {
-            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xFFECBE, 0.26));
-            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h - 2.4, (r - 1.2).max(0.0), rgba(0x121C34, 0.76));
-            self.rounded_rect(hit.x + 1.2, hit.y + 1.2, hit.w - 2.4, hit.h * 0.38, (r - 1.2).max(0.0), rgba(0xFFFFFF, 0.05));
+            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xE9B95E, 0.60));
+            self.rounded_rect(hit.x + 1.4, hit.y + 1.4, hit.w -2.8, hit.h - 2.8, (r - 1.4).max(0.0), rgba(0x2B1D11, 0.86));
+            self.rounded_rect(hit.x + 1.4, hit.y + 1.4, hit.w - 2.8, hit.h * 0.38, (r - 1.4).max(0.0), rgba(0xFFE0A0, 0.07));
         }
     }
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, col: [f32; 4]) {

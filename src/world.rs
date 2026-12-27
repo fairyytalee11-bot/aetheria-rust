@@ -583,9 +583,9 @@ pub fn biome_at(x: f32, z: f32, h: f32, slope: f32) -> Biome {
         return Biome::Highland;
     }
     let m = fbm(x * 0.0017 + 300.0, z * 0.0017 - 200.0, 3, 5);
-    if m < 0.41 {
+    if m < 0.30 {
         Biome::Steppe
-    } else if m < 0.50 {
+    } else if m < 0.44 {
         Biome::Meadow
     } else if m < 0.62 {
         Biome::Forest
@@ -595,38 +595,49 @@ pub fn biome_at(x: f32, z: f32, h: f32, slope: f32) -> Biome {
 }
 
 pub fn terrain_color(biome: Biome, x: f32, z: f32, h: f32, slope: f32) -> [f32; 4] {
-    let n = vnoise(x * 0.08, z * 0.08, 21) * 0.25 + 0.87;
-    let patch = smoothstep(0.55, 0.8, vnoise(x * 0.025, z * 0.025, 31));
+    let n = (vnoise(x * 0.08, z * 0.08, 21) * 0.30 + 0.85) * (vnoise(x * 0.33, z * 0.33, 23) * 0.18 + 0.91);
+    let patch = smoothstep(0.50, 0.82, vnoise(x * 0.022, z * 0.022, 31));
+    let warm = vnoise(x * 0.05 + 9.0, z * 0.05 - 4.0, 37);
     let c: [f32; 3] = match biome {
         Biome::Beach => {
             let wet = smoothstep(0.4, 2.2, h);
-            let base = rgb(0xD9C38A);
+            let base = rgb(0xE3CD96);
             [
-                lerp(base[0] * 0.72, base[0], wet),
-                lerp(base[1] * 0.72, base[1], wet),
-                lerp(base[2] * 0.68, base[2], wet),
+                lerp(base[0] * 0.70, base[0], wet),
+                lerp(base[1] * 0.70, base[1], wet),
+                lerp(base[2] * 0.66, base[2], wet),
             ]
         }
         Biome::Meadow => {
-            let a = rgb(0x3C7722);
-            let b = rgb(0x76A532);
+            let a = rgb(0x3B7E2C);
+            let b = rgb(0x7FB340);
             [lerp(a[0], b[0], patch), lerp(a[1], b[1], patch), lerp(a[2], b[2], patch)]
         }
         Biome::Forest => {
-            let a = rgb(0x1E4A1C);
-            let b = rgb(0x35602A);
+            let a = rgb(0x245C26);
+            let b = rgb(0x447A34);
             [lerp(a[0], b[0], patch), lerp(a[1], b[1], patch), lerp(a[2], b[2], patch)]
         }
         Biome::Blossom => {
-            let a = rgb(0x4E6B2A);
-            let b = rgb(0x8A7E3E);
+            let a = rgb(0x5E7F34);
+            let b = rgb(0x9A8C4A);
             [lerp(a[0], b[0], patch), lerp(a[1], b[1], patch), lerp(a[2], b[2], patch)]
         }
-        Biome::Steppe => rgb(0x8F8B4C),
+        Biome::Steppe => {
+            let a = rgb(0x8E8A4E);
+            let b = rgb(0xB0A45E);
+            [lerp(a[0], b[0], patch * 0.6), lerp(a[1], b[1], patch * 0.6), lerp(a[2], b[2], patch * 0.6)]
+        }
         Biome::Highland => {
-            let rock = rgb(0x716E6A);
-            let t = smoothstep(0.55, 1.2, slope);
-            [lerp(rock[0], 0.48, t), lerp(rock[1], 0.47, t), lerp(rock[2], 0.46, t)]
+            let rock = rgb(0x8A847A);
+            let rock2 = rgb(0x6E6A66);
+            let grass = rgb(0x4C6E38);
+            let t = smoothstep(0.45, 1.15, slope);
+            let r0 = lerp(rock[0], rock2[0], warm);
+            let r1 = lerp(rock[1], rock2[1], warm);
+            let r2 = lerp(rock[2], rock2[2], warm);
+            let g = (1.0 - t) * smoothstep(0.50, 0.80, vnoise(x * 0.06, z * 0.06, 41));
+            [lerp(r0, grass[0], g), lerp(r1, grass[1], g), lerp(r2, grass[2], g)]
         }
         Biome::Snow => {
             let s = (h - 74.0) / 40.0;
@@ -638,7 +649,7 @@ pub fn terrain_color(biome: Biome, x: f32, z: f32, h: f32, slope: f32) -> [f32; 
             ]
         }
     };
-    let dark = clamp(1.0 - slope * 0.28, 0.72, 1.0) * n;
+    let dark = clamp(1.0 - slope * 0.24, 0.74, 1.0) * n;
     rgba(
         ((clamp(c[0] * dark, 0.0, 1.0) * 255.0) as u32) << 16
             | ((clamp(c[1] * dark, 0.0, 1.0) * 255.0) as u32) << 8
@@ -765,42 +776,103 @@ pub fn colliders_near(x: f32, z: f32) -> Vec<BoxCollider> {
 
 const ROOF_COLORS: [u32; 5] = [0x8A3038, 0x34527A, 0x3F6146, 0x9A5A32, 0x5C3A78];
 
+fn shade(c: [f32; 4], f: f32) -> [f32; 4] {
+    [(c[0] * f).min(1.0), (c[1] * f).min(1.0), (c[2] * f).min(1.0), c[3]]
+}
+
 fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw: f32, style: u8) {
-    let yaw = yaw;
-    let wall = rgba(0xD6C6A4, 1.0);
-    let wall_dark = rgba(0x8F7B5C, 1.0);
+    let wall = match style % 3 {
+        0 => rgba(0xE4D4B0, 1.0),
+        1 => rgba(0xD9CAB2, 1.0),
+        _ => rgba(0xEADBBA, 1.0),
+    };
+    let wall_dark = rgba(0x7E6B54, 1.0);
     let wood = rgba(0x4A3223, 1.0);
     let roof = rgba(ROOF_COLORS[(style as usize) % ROOF_COLORS.len()], 1.0);
+    let roof_dark = shade(roof, 0.70);
     let win = rgba(0xFFD27A, 1.0);
     let (s, c) = yaw.sin_cos();
     let loc = |lx: f32, lz: f32| V3::new(x + lx * c + lz * s, y, z - lx * s + lz * c);
-    // body
-    mb.box_yaw(V3::new(x, y + 1.9, z), hx, 1.9, hz, yaw, wall);
-    // stone foundation
-    mb.box_yaw(V3::new(x, y + 0.28, z), hx + 0.12, 0.28, hz + 0.12, yaw, wall_dark);
-    // timber frame
+    let bx = |mb: &mut MeshBuilder, lx: f32, lz: f32, wy: f32, ax: f32, ay: f32, az: f32, col: [f32; 4]| {
+        let p = loc(lx, lz);
+        mb.box_yaw(V3::new(p.x, wy, p.z), ax, ay, az, yaw, col);
+    };
+    // stone plinth and timber-framed ground floor
+    bx(mb, 0.0, 0.0, y + 0.28, hx + 0.16, 0.28, hz + 0.16, wall_dark);
+    bx(mb, 0.0, 0.0, y + 1.50, hx, 1.30, hz, wall);
     for sx in [-1.0f32, 1.0] {
         for sz in [-1.0f32, 1.0] {
-            let p = loc(sx * hx, sz * hz);
-            mb.box_yaw(V3::new(p.x, y + 1.95, p.z), 0.18, 1.95, 0.18, yaw, wood);
+            bx(mb, sx * hx, sz * hz, y + 1.50, 0.17, 1.30, 0.17, wood);
         }
+        bx(mb, sx * hx, 0.0, y + 1.50, 0.13, 1.30, 0.13, wood);
     }
-    let p = loc(0.0, hz + 0.02);
-    mb.box_yaw(V3::new(p.x, y + 2.0, p.z), hx + 0.04, 0.16, hz + 0.04, yaw, wood);
-    // door and lit windows
-    let p = loc(0.0, hz + 0.07);
-    mb.box_yaw(V3::new(p.x, y + 1.05, p.z), 0.62, 1.05, 0.08, yaw, wood);
-    for sx in [-0.62f32, 0.62] {
-        let p = loc(sx * hx, hz + 0.08);
-        mb.box_yaw(V3::new(p.x, y + 2.15, p.z), 0.45, 0.42, 0.07, yaw, win);
-        let p = loc(sx * hx, -hz - 0.08);
-        mb.box_yaw(V3::new(p.x, y + 2.15, p.z), 0.45, 0.42, 0.07, yaw, win);
+    // jettied upper floor that overhangs the ground floor
+    let ux = hx * 1.07;
+    let uz = hz * 1.07;
+    bx(mb, 0.0, 0.0, y + 3.52, ux, 0.72, uz, wall);
+    bx(mb, 0.0, uz + 0.05, y + 3.52, ux + 0.04, 0.10, 0.06, wood);
+    bx(mb, 0.0, -uz - 0.05, y + 3.52, ux + 0.04, 0.10, 0.06, wood);
+    for sx in [-1.0f32, 1.0] {
+        bx(mb, sx * (ux + 0.05), 0.0, y + 3.52, 0.06, 0.10, uz + 0.04, wood);
+        bx(mb, sx * 0.45 * ux, uz + 0.07, y + 3.52, 0.10, 0.72, 0.06, wood);
+        bx(mb, sx * 0.45 * ux, -uz - 0.07, y + 3.52, 0.10, 0.72, 0.06, wood);
     }
-    // roof
-    mb.pyramid(V3::new(x, y + 3.8, z), hx + 0.55, hz + 0.55, 2.7 + hx * 0.12, roof);
-    // chimney
+    // door with stone lintel
+    bx(mb, 0.0, hz + 0.07, y + 0.98, 0.62, 0.98, 0.08, wood);
+    bx(mb, 0.0, hz + 0.10, y + 1.98, 0.78, 0.10, 0.10, wall_dark);
+    // warm lit windows: ground floor and upper floor, front, back and sides
+    for sx in [-0.60f32, 0.60] {
+        bx(mb, sx * hx, hz + 0.08, y + 1.42, 0.36, 0.38, 0.07, win);
+        bx(mb, sx * hx, -hz - 0.08, y + 1.42, 0.36, 0.38, 0.07, win);
+        bx(mb, sx * ux, uz + 0.08, y + 3.56, 0.44, 0.44, 0.07, win);
+        bx(mb, sx * ux, -uz - 0.08, y + 3.56, 0.44, 0.44, 0.07, win);
+    }
+    for sz in [-0.55f32, 0.55] {
+        bx(mb, ux + 0.08, sz * uz, y + 3.56, 0.07, 0.44, 0.40, win);
+        bx(mb, -ux - 0.08, sz * uz, y + 3.56, 0.07, 0.44, 0.40, win);
+    }
+    // steep slate roof with an overhanging eave and a ridge cap
+    mb.pyramid(V3::new(x, y + 4.22, z), ux + 0.75, uz + 0.75, 2.9 + hx * 0.16, roof);
+    mb.box_yaw(V3::new(x, y + 4.26, z), ux + 0.78, 0.09, uz + 0.78, yaw, roof_dark);
+    // front dormer
+    let p = loc(0.0, uz * 0.52);
+    let dy = y + 4.9;
+    mb.box_yaw(V3::new(p.x, dy, p.z), 0.55, 0.55, 0.50, yaw, wall);
+    mb.pyramid(V3::new(p.x, dy + 0.55, p.z), 0.78, 0.68, 0.85, roof_dark);
+    let p = loc(0.0, uz * 0.52 + 0.52);
+    mb.box_yaw(V3::new(p.x, dy, p.z), 0.28, 0.30, 0.06, yaw, win);
+    // stone chimney
     let p = loc(hx * 0.55, -hz * 0.35);
-    mb.box_yaw(V3::new(p.x, y + 5.3, p.z), 0.36, 1.15, 0.36, yaw, wall_dark);
+    mb.box_yaw(V3::new(p.x, y + 6.3, p.z), 0.36, 1.6, 0.36, yaw, wall_dark);
+    mb.box_yaw(V3::new(p.x, y + 7.95, p.z), 0.46, 0.14, 0.46, yaw, roof_dark);
+    // some houses carry a round corner tower with a tall conical roof
+    if style % 2 == 1 {
+        let p = loc(-hx * 1.02, -hz * 0.85);
+        let ty = height_at(p.x, p.z) - 0.2;
+        add_tower(mb, p.x, p.z, ty, 1.7, 7.6, 3.4, roof);
+    }
+}
+
+/// Round stone tower with a tall conical roof, like the towers around the settlements.
+fn add_tower(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, radius: f32, height: f32, roof_h: f32, roof_col: [f32; 4]) {
+    let stone = rgba(0xCFC4AC, 1.0);
+    let stone_dark = rgba(0x958974, 1.0);
+    let wood = rgba(0x4A3223, 1.0);
+    let win = rgba(0xFFD27A, 1.0);
+    let roof_dark = shade(roof_col, 0.72);
+    mb.prism(V3::new(x, y - 0.6, z), radius * 1.10, radius, height + 0.6, 12, stone);
+    mb.prism(V3::new(x, y - 0.2, z), radius * 1.18, radius * 1.15, 1.3, 12, stone_dark);
+    mb.prism(V3::new(x, y + height - 1.3, z), radius * 1.16, radius * 1.16, 1.3, 12, stone_dark);
+    mb.prism(V3::new(x, y + height, z), radius * 1.26, radius * 1.10, 0.55, 12, wood);
+    mb.cone(V3::new(x, y + height + 0.5, z), radius * 1.36, roof_h, 12, roof_col);
+    mb.prism(V3::new(x, y + height + 0.4, z), radius * 1.40, radius * 1.36, 0.22, 12, roof_dark);
+    for k in 0..3 {
+        let a = k as f32 * 2.1 + radius;
+        let wy = y + height * (0.42 + 0.17 * k as f32);
+        let wx = x + a.cos() * radius * 0.96;
+        let wz = z + a.sin() * radius * 0.96;
+        mb.box_yaw(V3::new(wx, wy, wz), 0.30, 0.55, 0.10, -a + std::f32::consts::FRAC_PI_2, win);
+    }
 }
 
 fn add_crystal_beacon(mb: &mut MeshBuilder, x: f32, z: f32, big: bool) {
@@ -886,6 +958,34 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
                     let px2 = px + (k as f32 - 1.0) * 5.0;
                     mb.box_yaw(V3::new(px2, y + 8.0, pz + 8.05), 1.2, 2.6, 0.08, yaw, win);
                 }
+                // Round towers ring the capital.
+                let blue = rgba(0x34527A, 1.0);
+                for k in 0..8 {
+                    let a = k as f32 * std::f32::consts::TAU / 8.0 + s.rot + 0.35;
+                    let tx = s.x + a.cos() * 118.0;
+                    let tz = s.z + a.sin() * 118.0;
+                    let ty = height_at(tx, tz) - 0.2;
+                    let big = k % 2 == 0;
+                    add_tower(mb, tx, tz, ty, if big { 7.0 } else { 5.0 }, if big { 21.0 } else { 15.0 }, if big { 9.0 } else { 7.0 }, blue);
+                    // curtain wall to the next tower
+                    let a2 = (k + 1) as f32 * std::f32::consts::TAU / 8.0 + s.rot + 0.35;
+                    let bx = s.x + a2.cos() * 118.0;
+                    let bz = s.z + a2.sin() * 118.0;
+                    let mx = (tx + bx) * 0.5;
+                    let mz = (tz + bz) * 0.5;
+                    let dx = bx - tx;
+                    let dz = bz - tz;
+                    let half = (dx * dx + dz * dz).sqrt() * 0.5;
+                    let wy = height_at(mx, mz);
+                    mb.box_yaw(V3::new(mx, wy + 2.6, mz), half, 4.2, 2.4, (-dz).atan2(dx), stone);
+                    // crenellations along the wall top
+                    for c in 0..5 {
+                        let t = (c as f32 + 0.5) / 5.0 - 0.5;
+                        let cx = mx + dx * t;
+                        let cz = mz + dz * t;
+                        mb.box_yaw(V3::new(cx, wy + 7.4, cz), 1.7, 0.6, 2.5, (-dz).atan2(dx), stone2);
+                    }
+                }
             }
         }
         Kind::Tree => add_giant_tree(mb, s.x, s.z),
@@ -950,58 +1050,113 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
 // ---------------------------------------------------------------------------
 
 fn add_tree(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, biome: Biome, r: f32, seed: i32) {
-    let trunk = rgba(0x523B28, 1.0);
-    let trunk_h = 2.2 + r * 1.8;
+    let rnd = |k: i32| hash2(seed.wrapping_mul(3).wrapping_add(k), seed.wrapping_add(k * 7), 181);
+    let trunk = rgba(0x543A26, 1.0);
+    let trunk_dark = rgba(0x3C2A1C, 1.0);
+    let trunk_h = 2.0 + r * 1.7;
     let (snow_white, leaf_a, leaf_b) = match biome {
-        Biome::Snow => (true, 0x2F5A4A, 0x6D8F86),
-        Biome::Blossom => (false, 0xC46A93, 0xF0A6C4),
-        Biome::Forest => (false, 0x1D4B2A, 0x2F6B3A),
-        Biome::Highland => (false, 0x294B39, 0x3D6650),
-        Biome::Steppe => (false, 0x4D6A2B, 0x6E8537),
-        _ => (false, 0x2A6427, 0x4B8A33),
+        Biome::Snow => (true, 0x2F5F4A, 0x7C9E94),
+        Biome::Blossom => (false, 0xC8689A, 0xF6B2CE),
+        Biome::Forest => (false, 0x1F5A2E, 0x3A7E42),
+        Biome::Highland => (false, 0x2C5640, 0x477258),
+        Biome::Steppe => (false, 0x5A7630, 0x83953E),
+        _ => (false, 0x2F7029, 0x5C9B38),
     };
-    mb.box_yaw(V3::new(x, h + trunk_h * 0.5, z), 0.28 + r * 0.16, trunk_h * 0.5, 0.28 + r * 0.16, r * 3.0, trunk);
-    let base = V3::new(x, h + trunk_h - 0.2, z);
-    let la = rgba(leaf_a, 1.0);
-    let lb = rgba(leaf_b, 1.0);
+    let tone = 0.86 + rnd(1) * 0.30;
+    let la = shade(rgba(leaf_a, 1.0), tone);
+    let lb = shade(rgba(leaf_b, 1.0), tone);
+    let la2 = shade(rgba(leaf_a, 1.0), tone * 0.86);
+    let lb2 = shade(rgba(leaf_b, 1.0), tone * 1.08);
+    // tapered trunk with a flared base
+    mb.prism(V3::new(x, h - 0.2, z), 0.42 + r * 0.20, 0.24 + r * 0.10, trunk_h + 0.2, 6, trunk_dark);
+    mb.prism(V3::new(x, h + trunk_h - 0.4, z), 0.30 + r * 0.12, 0.20 + r * 0.08, 1.0, 6, trunk);
+    let base = V3::new(x, h + trunk_h - 0.3, z);
     let broadleaf = biome == Biome::Blossom || (biome == Biome::Meadow && seed % 3 == 0);
     if broadleaf {
-        let rr = 1.5 + r * 0.9;
-        mb.ellipsoid(base + V3::new(0.0, rr * 0.9, 0.0), V3::new(rr, rr * 1.05, rr), 6, 4, la, r * 5.0);
-        mb.ellipsoid(base + V3::new(0.7, rr * 1.5, -0.4), V3::new(rr * 0.65, rr * 0.62, rr * 0.65), 6, 3, lb, 0.0);
+        let rr = 1.45 + r * 0.85;
+        mb.ellipsoid(base + V3::new(0.0, rr * 0.95, 0.0), V3::new(rr, rr * 0.92, rr), 7, 4, la, r * 5.0);
+        for k in 0..5 {
+            let a = k as f32 * 1.2566 + rnd(2 + k) * 1.2;
+            let d = rr * (0.55 + rnd(8 + k) * 0.35);
+            let ly = rr * (0.95 + (rnd(14 + k) - 0.5) * 0.75);
+            let lr = rr * (0.50 + rnd(20 + k) * 0.22);
+            let c = match k % 3 { 0 => lb, 1 => la2, _ => la };
+            mb.ellipsoid(base + V3::new(a.cos() * d, ly, a.sin() * d), V3::new(lr, lr * 0.82, lr), 6, 3, c, a);
+        }
+        mb.ellipsoid(base + V3::new(rnd(30) * 0.5 - 0.25, rr * 1.58, rnd(31) * 0.5 - 0.25), V3::new(rr * 0.55, rr * 0.45, rr * 0.55), 6, 3, lb2, 0.0);
     } else {
-        let r1 = 1.5 + r * 0.8;
-        mb.cone(base, r1, 2.6 + r * 1.3, 6, la);
-        mb.cone(base + V3::new(0.0, 1.5 + r * 0.6, 0.0), r1 * 0.72, 2.4 + r * 0.9, 6, lb);
-        mb.cone(base + V3::new(0.0, 3.0 + r * 1.0, 0.0), r1 * 0.45, 1.9 + r * 0.6, 6, la);
+        let r1 = 1.60 + r * 0.90;
+        let tiers = 4usize;
+        for k in 0..tiers {
+            let t = k as f32 / (tiers - 1) as f32;
+            let rad = r1 * (1.0 - t * 0.68);
+            let ty = base.y + t * (2.7 + r * 1.45);
+            let tx = x + (rnd(10 + k as i32) - 0.5) * 0.34 * t;
+            let tz = z + (rnd(20 + k as i32) - 0.5) * 0.34 * t;
+            let th = 2.5 - t * 0.7 + r * 0.6;
+            let c = match k { 0 => la, 1 => lb, 2 => la2, _ => lb2 };
+            mb.cone(V3::new(tx, ty, tz), rad, th, 7, c);
+            // darker under-skirt so each tier reads as a separate layer
+            mb.cone(V3::new(tx, ty, tz), rad * 0.96, th * 0.30, 7, shade(c, 0.78));
+        }
+        let topy = base.y + (2.7 + r * 1.45) + 1.3 + r * 0.45;
         if snow_white {
             let snow = rgba(0xEEF4FA, 1.0);
-            mb.cone(base + V3::new(0.0, 3.8 + r * 1.5, 0.0), r1 * 0.18, 1.35 + r * 0.45, 6, snow);
+            mb.cone(V3::new(x, topy - 0.2, z), r1 * 0.20 + 0.12, 1.2 + r * 0.45, 6, snow);
+        } else {
+            mb.cone(V3::new(x, topy, z), r1 * 0.14 + 0.10, 1.3 + r * 0.5, 6, la2);
         }
+    }
+}
+
+fn add_bush(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, col: [f32; 4], r: f32, seed: i32) {
+    for k in 0..3 {
+        let a = k as f32 * 2.1 + (seed % 7) as f32 * 0.3;
+        let d = r * 0.55;
+        mb.ellipsoid(
+            V3::new(x + a.cos() * d, h + r * 0.38, z + a.sin() * d),
+            V3::new(r, r * 0.62, r),
+            6,
+            3,
+            shade(col, 0.82 + k as f32 * 0.12),
+            a,
+        );
+    }
+}
+
+fn add_grass_tuft(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, seed: i32) {
+    let col = shade(rgba(0x6DA53E, 1.0), 0.85 + (seed % 5) as f32 * 0.07);
+    for k in 0..3 {
+        let a = k as f32 * 2.1 + seed as f32 * 0.7;
+        let ox = (a.cos() * 0.22) + (hash2(seed, k, 191) - 0.5) * 0.2;
+        let oz = (a.sin() * 0.22) + (hash2(seed, k, 192) - 0.5) * 0.2;
+        mb.cone(V3::new(x + ox, h - 0.05, z + oz), 0.10 + hash2(seed, k, 193) * 0.06, 0.55 + hash2(seed, k, 194) * 0.5, 4, col);
     }
 }
 
 /// Build the terrain and static props for one 64m chunk.
 pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
+    const TC: usize = 16; // terrain cells per chunk (4 m grid) for smoother hills
     let mut mb = MeshBuilder::new();
-    let step = CHUNK / CELLS as f32;
+    let step = CHUNK / TC as f32;
+    let sstep = CHUNK / CELLS as f32;
     let x0 = cx as f32 * CHUNK;
     let z0 = cz as f32 * CHUNK;
-    let n = CELLS + 1;
-    let mut hs = [[0.0f32; CELLS + 1]; CELLS + 1];
+    let n = TC + 1;
+    let mut hs = [[0.0f32; TC + 1]; TC + 1];
     for j in 0..n {
         for i in 0..n {
             hs[j][i] = height_at(x0 + i as f32 * step, z0 + j as f32 * step);
         }
     }
-    let mut norms = [[V3::UP; CELLS + 1]; CELLS + 1];
-    let mut cols = [[[0.0f32; 4]; CELLS + 1]; CELLS + 1];
+    let mut norms = [[V3::UP; TC + 1]; TC + 1];
+    let mut cols = [[[0.0f32; 4]; TC + 1]; TC + 1];
     for j in 0..n {
         for i in 0..n {
             let il = i.saturating_sub(1);
-            let ir = (i + 1).min(CELLS);
+            let ir = (i + 1).min(TC);
             let jl = j.saturating_sub(1);
-            let jr = (j + 1).min(CELLS);
+            let jr = (j + 1).min(TC);
             let dx = (hs[j][ir] - hs[j][il]) / ((ir - il) as f32 * step);
             let dz = (hs[jr][i] - hs[jl][i]) / ((jr - jl) as f32 * step);
             let nrm = V3::new(-dx, 1.0, -dz).norm();
@@ -1021,8 +1176,8 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
         }
     }
     let row = n as u16;
-    for j in 0..CELLS {
-        for i in 0..CELLS {
+    for j in 0..TC {
+        for i in 0..TC {
             let a = (j * n + i) as u16;
             let b = a + 1;
             let c = a + row;
@@ -1040,8 +1195,8 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
             let h2 = hash2(cx * 16 + i as i32, cz * 16 + j as i32, 152);
             let h3 = hash2(cx * 16 + i as i32, cz * 16 + j as i32, 153);
             let h4 = hash2(cx * 16 + i as i32, cz * 16 + j as i32, 154);
-            let wx = x0 + (i as f32 + 0.12 + 0.76 * h1) * step;
-            let wz = z0 + (j as f32 + 0.12 + 0.76 * h2) * step;
+            let wx = x0 + (i as f32 + 0.12 + 0.76 * h1) * sstep;
+            let wz = z0 + (j as f32 + 0.12 + 0.76 * h2) * sstep;
             if site_clear_at(wx, wz, 0.0) {
                 continue;
             }
@@ -1055,12 +1210,12 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
             let slope = (sx * sx + sz * sz).sqrt();
             let biome = biome_at(wx, wz, h, slope);
             let forest_p = match biome {
-                Biome::Forest => 0.62,
-                Biome::Blossom => 0.32,
-                Biome::Meadow => 0.20,
-                Biome::Highland => 0.13,
-                Biome::Steppe => 0.035,
-                Biome::Snow => 0.06,
+                Biome::Forest => 0.80,
+                Biome::Blossom => 0.46,
+                Biome::Meadow => 0.28,
+                Biome::Highland => 0.20,
+                Biome::Steppe => 0.05,
+                Biome::Snow => 0.09,
                 Biome::Beach => 0.0,
             };
             if slope < 0.62 && h3 < forest_p {
@@ -1077,6 +1232,19 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
                     let oz = (hash2(i as i32, j as i32 * 3 + k, 167) - 0.5) * 3.0;
                     let hh = height_at(wx + ox, wz + oz);
                     mb.ellipsoid(V3::new(wx + ox, hh + 0.35, wz + oz), V3::splat(0.16), 4, 2, c, 0.0);
+                }
+            } else if matches!(biome, Biome::Forest | Biome::Meadow | Biome::Blossom) && h3 > 0.73 && h3 < 0.90 && slope < 0.55 {
+                // low undergrowth: bushes and grass tufts fill out the forest floor
+                let bs = (cx.wrapping_mul(73856093) ^ cz.wrapping_mul(19349663) ^ (i * 31 + j * 17) as i32);
+                if h4 > 0.55 {
+                    add_grass_tuft(&mut mb, wx, wz, h - 0.1, bs);
+                } else {
+                    let bc = match biome {
+                        Biome::Blossom => rgba(0x5E9A3E, 1.0),
+                        Biome::Meadow => rgba(0x4E8A32, 1.0),
+                        _ => rgba(0x2F7030, 1.0),
+                    };
+                    add_bush(&mut mb, wx, wz, h - 0.12, bc, 0.55 + h4 * 0.65, bs);
                 }
             }
         }
@@ -1112,24 +1280,70 @@ pub fn add_sky_isles(out: &mut Vec<crate::mesh::WorldVertex>, x: f32, z: f32, ra
             if ((ix - x).powi(2) + (iz - z).powi(2)).sqrt() > 1100.0 {
                 continue;
             }
-            let rock = rgba(0x6C6570, 1.0);
-            let rock2 = rgba(0x514B5C, 1.0);
-            let grass = rgba(0x4D8A4A, 1.0);
-            mb.ellipsoid(V3::new(ix, iy, iz), V3::new(r, r * 0.42, r), 10, 5, rock, 0.0);
-            mb.ellipsoid(V3::new(ix, iy - r * 0.25, iz), V3::new(r * 0.72, r * 0.5, r * 0.72), 8, 4, rock2, 0.0);
-            // inverted stalactite underneath
-            mb.cone(V3::new(ix, iy - r * 0.35, iz), r * 0.55, -r * 1.3, 7, rock2);
-            mb.ellipsoid(V3::new(ix, iy + r * 0.24, iz), V3::new(r * 0.98, r * 0.14, r * 0.98), 10, 3, grass, 0.0);
+            let rock = rgba(0x93867A, 1.0);
+            let rock_mid = rgba(0x746860, 1.0);
+            let rock_dark = rgba(0x51473F, 1.0);
+            let grass = rgba(0x629E48, 1.0);
+            let grass2 = rgba(0x84BC5C, 1.0);
+            let leaf = rgba(0x2F7A3E, 1.0);
+            let leaf2 = rgba(0x4E9B50, 1.0);
+            // domed rocky island body with layered strata underneath
+            mb.ellipsoid(V3::new(ix, iy, iz), V3::new(r, r * 0.30, r), 12, 5, rock, 0.0);
+            mb.ellipsoid(V3::new(ix, iy - r * 0.24, iz), V3::new(r * 0.86, r * 0.30, r * 0.86), 10, 4, rock_mid, 0.0);
+            mb.ellipsoid(V3::new(ix, iy - r * 0.50, iz), V3::new(r * 0.60, r * 0.30, r * 0.60), 9, 3, rock_dark, 0.0);
+            // grassy cap and a few soft mounds
+            mb.ellipsoid(V3::new(ix, iy + r * 0.16, iz), V3::new(r * 0.99, r * 0.13, r * 0.99), 12, 3, grass, 0.0);
             for k in 0..5 {
-                let ang = k as f32 * 1.3 + hash2(a * 7, b * 11 + k, 9010) * 3.0;
-                let d = (0.25 + 0.55 * hash2(a * 5 + k, b, 9011)) * r;
+                let ang = k as f32 * 1.26 + hash2(a * 7, b * 11 + k, 9010) * 1.5;
+                let d = (0.15 + 0.60 * hash2(a * 5 + k, b, 9011)) * r;
+                mb.ellipsoid(
+                    V3::new(ix + ang.cos() * d, iy + r * 0.22, iz + ang.sin() * d),
+                    V3::new(r * (0.18 + 0.14 * hash2(k, a, 9013)), r * 0.10, r * (0.18 + 0.12 * hash2(k, b, 9014))),
+                    7,
+                    3,
+                    grass2,
+                    ang,
+                );
+            }
+            // hanging rock spires of different lengths, like the original island roots
+            for k in 0..8 {
+                let ang = k as f32 * 0.898 + hash2(a * 13 + k, b * 17, 9020) * 0.9;
+                let d = (0.10 + 0.64 * hash2(a * 11 + k, b * 7 + 1, 9021)) * r;
+                let len = (0.55 + 1.45 * hash2(a * 5 + k, b * 3 + 2, 9022)) * r;
+                let rad = r * (0.07 + 0.10 * hash2(a * 3 + k, b * 11 + 3, 9023));
                 let px = ix + ang.cos() * d;
                 let pz = iz + ang.sin() * d;
-                let py = iy + r * 0.36;
-                mb.cone(V3::new(px, py, pz), 4.5, 13.0 + hash2(k, a + b, 9012) * 8.0, 6, rgba(0x2C7049, 1.0));
+                let py = iy - r * (0.26 + (1.0 - d / r) * 0.34);
+                mb.cone(V3::new(px, py, pz), rad, -len, 6, if k % 2 == 0 { rock_dark } else { rock_mid });
             }
-            // glowing waterfall crystal hanging below the island
-            mb.ellipsoid(V3::new(ix, iy - r * 0.95, iz), V3::splat(2.2), 6, 3, rgba(0x8FE9FF, 1.0), 0.0);
+            // a small copse of trees on top
+            for k in 0..6 {
+                let ang = k as f32 * 1.05 + hash2(a * 3 + k, b * 5, 9016) * 2.2;
+                let d = (0.18 + 0.60 * hash2(a * 9 + k, b, 9017)) * r;
+                let px = ix + ang.cos() * d;
+                let pz = iz + ang.sin() * d;
+                let py = iy + r * 0.28;
+                let th = 7.0 + hash2(k, a + b, 9012) * 9.0;
+                mb.cone(V3::new(px, py, pz), 3.2 + th * 0.16, th, 6, leaf);
+                mb.cone(V3::new(px, py + th * 0.45, pz), 2.2 + th * 0.10, th * 0.75, 6, leaf2);
+            }
+            // pale waterfall ribbon spilling off one rim
+            let wa = hash2(a, b, 9030) * std::f32::consts::TAU;
+            let wx = ix + wa.cos() * r * 0.86;
+            let wz = iz + wa.sin() * r * 0.86;
+            mb.box_axes(
+                V3::new(wx, iy - r * 0.45, wz),
+                V3::new(-wa.sin() * r * 0.10, 0.0, wa.cos() * r * 0.10),
+                V3::new(0.0, r * 0.85, 0.0),
+                V3::new(wa.cos() * r * 0.035, 0.0, wa.sin() * r * 0.035),
+                rgba(0xA8E4F4, 0.9),
+            );
+            // glowing crystals underneath
+            for k in 0..2 {
+                let ang = k as f32 * 2.6 + hash2(a, b, 9031) * 3.0;
+                let d = r * (0.25 + 0.25 * k as f32);
+                mb.ellipsoid(V3::new(ix + ang.cos() * d, iy - r * (0.72 + 0.2 * k as f32), iz + ang.sin() * d), V3::splat(2.0), 6, 3, rgba(0x8FE9FF, 1.0), 0.0);
+            }
         }
     }
     mb.finish().append_to(out);
@@ -1231,15 +1445,15 @@ pub struct SkyPalette {
 pub fn sky_palette(tod: f32) -> SkyPalette {
     let t = tod.rem_euclid(1.0);
     let keys = [
-        (0.0f32, [0.012, 0.02, 0.065], [0.035, 0.055, 0.13], [0.10, 0.13, 0.26], 0.20, 1.0),
-        (0.20, [0.03, 0.045, 0.12], [0.24, 0.15, 0.25], [0.40, 0.28, 0.33], 0.42, 0.6),
-        (0.27, [0.16, 0.28, 0.55], [0.98, 0.55, 0.36], [0.96, 0.62, 0.44], 0.92, 0.0),
-        (0.36, [0.16, 0.42, 0.82], [0.68, 0.84, 0.96], [0.74, 0.86, 0.95], 1.0, 0.0),
-        (0.50, [0.12, 0.40, 0.86], [0.68, 0.86, 0.98], [0.74, 0.88, 0.97], 1.0, 0.0),
-        (0.66, [0.17, 0.36, 0.74], [0.90, 0.70, 0.48], [0.91, 0.74, 0.55], 0.95, 0.0),
-        (0.74, [0.18, 0.22, 0.52], [0.99, 0.42, 0.25], [0.84, 0.44, 0.33], 0.78, 0.1),
-        (0.82, [0.035, 0.055, 0.16], [0.18, 0.15, 0.30], [0.28, 0.24, 0.38], 0.35, 0.55),
-        (1.0, [0.012, 0.02, 0.065], [0.035, 0.055, 0.13], [0.10, 0.13, 0.26], 0.20, 1.0),
+        (0.0f32, [0.010, 0.018, 0.060], [0.040, 0.055, 0.130], [0.075, 0.100, 0.210], 0.20, 1.0),
+        (0.20, [0.035, 0.055, 0.140], [0.300, 0.210, 0.340], [0.400, 0.310, 0.420], 0.45, 0.55),
+        (0.27, [0.200, 0.330, 0.620], [0.980, 0.640, 0.520], [0.900, 0.640, 0.560], 0.92, 0.0),
+        (0.36, [0.180, 0.450, 0.850], [0.720, 0.860, 0.970], [0.760, 0.870, 0.950], 1.0, 0.0),
+        (0.50, [0.130, 0.420, 0.880], [0.700, 0.870, 0.980], [0.760, 0.890, 0.970], 1.0, 0.0),
+        (0.66, [0.230, 0.380, 0.740], [0.960, 0.740, 0.640], [0.900, 0.720, 0.650], 0.95, 0.0),
+        (0.74, [0.260, 0.270, 0.560], [0.980, 0.580, 0.520], [0.820, 0.580, 0.600], 0.85, 0.08),
+        (0.82, [0.050, 0.075, 0.200], [0.300, 0.250, 0.420], [0.300, 0.260, 0.430], 0.40, 0.50),
+        (1.0, [0.010, 0.018, 0.060], [0.040, 0.055, 0.130], [0.075, 0.100, 0.210], 0.20, 1.0),
     ];
     let mut a = keys[0];
     let mut b = keys[keys.len() - 1];
@@ -1266,11 +1480,11 @@ pub fn sky_palette(tod: f32) -> SkyPalette {
     let sun_dir = V3::new(sx * 0.75, sy, 0.42).norm();
     let warm = smoothstep(-0.15, 0.12, sy) * (1.0 - smoothstep(0.22, 0.55, sy));
     let sun_color = [
-        sun_strength * lerp(1.0, 1.15, warm),
-        sun_strength * lerp(0.98, 0.72, warm),
-        sun_strength * lerp(0.90, 0.46, warm),
+        sun_strength * lerp(1.0, 1.12, warm),
+        sun_strength * lerp(0.98, 0.82, warm),
+        sun_strength * lerp(0.90, 0.58, warm),
     ];
-    let amb_lum = 0.34 + 0.16 * (sun_strength.clamp(0.2, 1.0) - 0.2);
+    let amb_lum = 0.34 + 0.34 * (sun_strength.clamp(0.15, 1.0) - 0.15) / 0.85;
     let ambient = [
         amb_lum * lerp(0.70, 1.0, sun_strength),
         amb_lum * lerp(0.78, 1.0, sun_strength),

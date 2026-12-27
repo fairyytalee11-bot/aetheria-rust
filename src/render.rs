@@ -35,7 +35,7 @@ const GL_LINK_STATUS: u32 = 0x8B82;
 const GL_FALSE: u8 = 0;
 const GL_TRUE: u8 = 1;
 
-#[link(name = "GLESv2")]
+#[cfg_attr(target_os = "android", link(name = "GLESv2"))]
 extern "C" {
     fn glGetError() -> u32;
     fn glGetString(name: u32) -> *const c_char;
@@ -84,11 +84,13 @@ uniform vec3 u_cam_pos;
 varying vec3 v_norm;
 varying vec4 v_color;
 varying float v_dist;
+varying vec3 v_rel;
 void main() {
     gl_Position = u_mvp * vec4(a_pos, 1.0);
     v_norm = a_norm;
     v_color = a_color;
-    v_dist = distance(a_pos, u_cam_pos);
+    v_rel = a_pos - u_cam_pos;
+    v_dist = length(v_rel);
 }
 "#;
 
@@ -97,20 +99,40 @@ precision mediump float;
 varying vec3 v_norm;
 varying vec4 v_color;
 varying float v_dist;
+varying vec3 v_rel;
 uniform vec3 u_sun_dir;
 uniform vec3 u_sun_color;
 uniform vec3 u_ambient;
 uniform vec3 u_fog_color;
 uniform vec2 u_fog;
+float hash21(vec2 p) {
+    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+float grain(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
 void main() {
-    vec3 col;
-    if (dot(v_norm, v_norm) < 0.05) {
-        col = v_color.rgb;
-    } else {
+    vec3 col = v_color.rgb;
+    if (dot(v_norm, v_norm) > 0.05) {
         vec3 n = normalize(v_norm);
         float diff = max(dot(n, u_sun_dir), 0.0);
+        float wrap = max(dot(n, u_sun_dir) * 0.6 + 0.4, 0.0);
         float sky = 0.5 + 0.5 * n.y;
-        col = v_color.rgb * (u_ambient + u_sun_color * diff + vec3(0.06, 0.08, 0.12) * sky);
+        vec3 amb = u_ambient * mix(0.70, 1.0, sky);
+        vec3 bounce = vec3(0.10, 0.07, 0.03) * (1.0 - sky) * u_sun_color;
+        col *= amb + u_sun_color * (diff * 0.62 + wrap * 0.24) + bounce;
+        col = max(col, v_color.rgb * 0.34);
+        // fine surface grain so terrain, stone and foliage are not flat colour
+        vec2 q = v_rel.xz * 0.55 + vec2(v_rel.y * 0.31, v_rel.y * 0.17);
+        float g = grain(q) * 0.6 + grain(q * 2.7 + 11.0) * 0.4;
+        col *= 0.86 + 0.28 * g;
     }
     float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
     f = f * f * (3.0 - 2.0 * f);
@@ -389,7 +411,7 @@ impl Renderer {
             glUniform3f(self.u_ambient, pal.ambient[0], pal.ambient[1], pal.ambient[2]);
             glUniform3f(self.u_fog_color, pal.fog[0], pal.fog[1], pal.fog[2]);
             let fm = g.fog_mul();
-            glUniform2f(self.u_fog, 120.0 * fm, 270.0 * fm);
+            glUniform2f(self.u_fog, 150.0 * fm, 460.0 * fm);
             glUniform3f(self.u_cam_pos, g.cam_pos.x, g.cam_pos.y, g.cam_pos.z);
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
@@ -419,7 +441,7 @@ impl Renderer {
                 glBufferData(GL_ARRAY_BUFFER, distant_verts.len() as isize * vt_size, distant_verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
                 self.set_world_attribs();
                 glDrawArrays(GL_TRIANGLES, 0, distant_verts.len() as i32);
-                glUniform2f(self.u_fog, 120.0 * fm, 270.0 * fm);
+                glUniform2f(self.u_fog, 150.0 * fm, 460.0 * fm);
             }
 
             // ---- transparent geometry: water, shadows, rings, particles, glows ----
@@ -678,54 +700,100 @@ fn build_player(out: &mut Vec<WorldVertex>, p: &Player, _time: f32) {
     let pants = rgba(0x2A2A3A, 1.0);
     let skin = rgba(0xE6BF9A, 1.0);
     let boot = rgba(0x4A2E1C, 1.0);
+    let leather = rgba(0x5A3A20, 1.0);
     let cape = rgba(0xA8201A, 1.0);
+    let cape_dark = rgba(0x7C1712, 1.0);
     let gold = rgba(0xE8C040, 1.0);
     let hair = rgba(0x3A2416, 1.0);
     let metal = rgba(0xC8D0DC, 1.0);
+    let metal_dark = rgba(0x8E96A6, 1.0);
 
     let off = |b: V3, rr: f32, uu: f32, ff: f32| b + r * rr + u * uu + f * ff;
-    // cape swings back a little while moving
-    let cape_c = off(base, 0.0, 1.12 + bob * 0.5, -0.21) - f * (lean * 0.35);
-    let cape_ay = u * 0.36 + f * (0.10 + 0.22 * move_f + if p.fly { 0.35 } else { 0.0 }) * (-1.0);
-    mb.box_axes(cape_c, r * 0.29, cape_ay, f * 0.035, cape);
-    // scarf (gold) wrapped at the neck
-    mb.box_axes(off(base, 0.0, 1.52 + bob, 0.10 + lean * 0.15), r * 0.23, u * 0.06, f * 0.18, gold);
-    // torso and belt
+
+    // ---- back gear: sword and long cape ----
+    // bare sword strapped across the back; the hilt rises above the right shoulder
+    let hilt = off(base, 0.36, 2.04 + bob, -0.31);
+    let tip = off(base, -0.36, 0.74 + bob, -0.33);
+    let sd = (hilt - tip).norm();
+    let guard = hilt - sd * 0.38;
+    mb.box_axes((tip + guard) * 0.5, sd * ((guard - tip).len() * 0.5), r * 0.075, f * 0.028, metal);
+    mb.box_axes(guard, r * 0.24, sd * 0.045, f * 0.05, gold);
+    mb.box_axes(guard + sd * 0.17, sd * 0.15, r * 0.04, f * 0.04, leather);
+    mb.ellipsoid(hilt, V3::splat(0.07), 6, 3, gold, 0.0);
+    // long cape from the shoulders down to the calves
+    let cape_top = off(base, 0.0, 1.56 + bob, -0.17);
+    let cape_dir = (f * (0.10 + 0.26 * move_f + if p.fly { 0.55 } else { 0.0 }) - u).norm();
+    let cape_len = 0.68;
+    let cc = cape_top + cape_dir * cape_len;
+    mb.box_axes(cc, r * 0.34, cape_dir * cape_len, f * 0.04, cape);
+    let hem = cape_top + cape_dir * (cape_len * 2.0 - 0.03);
+    mb.box_axes(hem, r * 0.35, cape_dir * 0.045, f * 0.05, gold);
+    mb.box_axes(off(base, 0.0, 1.53 + bob, -0.15), r * 0.39, u * 0.10, f * 0.06, cape_dark);
+
+    // ---- torso ----
+    // gold scarf wrapped at the neck
+    mb.box_axes(off(base, 0.0, 1.53 + bob, 0.08 + lean * 0.15), r * 0.24, u * 0.065, f * 0.19, gold);
+    mb.box_axes(off(base, 0.09, 1.44 + bob, -0.20), r * 0.07, u * 0.22, f * 0.04, gold);
     let torso_c = off(base, 0.0, 1.22 + bob, lean * 0.30);
-    mb.box_axes(torso_c, r * 0.29, u * 0.34, f * 0.165, tunic);
-    // armor plate over chest
-    mb.box_axes(off(base, 0.0, 1.24 + bob, 0.185 + lean * 0.30), r * 0.24, u * 0.26, f * 0.04, metal);
-    // shoulder pauldrons
-    mb.ellipsoid(off(base, -0.30, 1.50 + bob, 0.06), V3::new(0.09, 0.07, 0.10), 6, 4, metal, 0.0);
-    mb.ellipsoid(off(base, 0.30, 1.50 + bob, 0.06), V3::new(0.09, 0.07, 0.10), 6, 4, metal, 0.0);
-    mb.box_axes(off(base, 0.0, 0.93 + bob, lean * 0.22), r * 0.305, u * 0.055, f * 0.18, gold);
-    mb.box_axes(off(base, 0.0, 1.30 + bob, 0.172 + lean * 0.3), r * 0.075, u * 0.10, f * 0.02, gold);
-    // legs and boots
-    let (_, foot_l) = limb(&mut mb, base, r, u, f, -0.16, 0.92 + bob * 0.5, leg_l, 0.125, 0.43, 0.13, pants);
-    let (_, foot_r) = limb(&mut mb, base, r, u, f, 0.16, 0.92 + bob * 0.5, leg_r, 0.125, 0.43, 0.13, pants);
-    mb.box_axes(foot_l + u * 0.02 + f * 0.06, r * 0.13, u * 0.10, f * 0.20, boot);
-    mb.box_axes(foot_r + u * 0.02 + f * 0.06, r * 0.13, u * 0.10, f * 0.20, boot);
-    // arms, sleeves, hands
-    let (jl, hand_l) = limb(&mut mb, base, r, u, f, -0.36, 1.47 + bob, arm_l, 0.10, 0.33, 0.11, tunic_dark);
-    let (jr, hand_r) = limb(&mut mb, base, r, u, f, 0.36, 1.47 + bob, arm_r, 0.10, 0.33, 0.11, tunic_dark);
-    let _ = (jl, jr);
-    // gauntlets on forearms (metal band at wrist)
-    mb.box_axes(hand_l + u * 0.05, r * 0.10, u * 0.09, f * 0.10, metal);
-    mb.box_axes(hand_r + u * 0.05, r * 0.10, u * 0.09, f * 0.10, metal);
-    mb.ellipsoid(hand_l, V3::splat(0.085), 5, 3, skin, 0.0);
-    mb.ellipsoid(hand_r, V3::splat(0.085), 5, 3, skin, 0.0);
-    // head, hair and circlet
-    let head_c = off(base, 0.0, 1.74 + bob, 0.03 + lean * 0.45);
-    mb.ellipsoid(head_c, V3::new(0.20, 0.22, 0.20), 8, 5, skin, 0.0);
-    mb.ellipsoid(head_c + u * 0.10 - f * 0.045, V3::new(0.215, 0.145, 0.22), 8, 4, hair, 0.0);
-    mb.box_axes(head_c + u * 0.065 + f * 0.187, r * 0.175, u * 0.024, f * 0.024, gold);
-    mb.box_axes(head_c - r * 0.075 + f * 0.192 + u * 0.005, r * 0.026, u * 0.025, f * 0.018, [0.12, 0.10, 0.12, 1.0]);
-    mb.box_axes(head_c + r * 0.075 + f * 0.192 + u * 0.005, r * 0.026, u * 0.025, f * 0.018, [0.12, 0.10, 0.12, 1.0]);
-    // soft white glow while invulnerable after a hit
-    if p.invuln > 0.25 {
-        let a = ((p.invuln - 0.25) * 1.5).clamp(0.0, 0.5);
-        add_octahedron_glow(&mut mb, base + u * 1.1, 0.05, 0.05, 0.05, [1.0, 0.9, 0.65, a]);
+    mb.box_axes(torso_c, r * 0.30, u * 0.34, f * 0.17, tunic);
+    // tunic skirt over the hips with a gold hem
+    mb.box_axes(off(base, 0.0, 0.80 + bob, lean * 0.20), r * 0.335, u * 0.13, f * 0.20, tunic_dark);
+    mb.box_axes(off(base, 0.0, 0.675 + bob, lean * 0.20), r * 0.34, u * 0.035, f * 0.205, gold);
+    // breastplate with a gold emblem
+    mb.box_axes(off(base, 0.0, 1.25 + bob, 0.185 + lean * 0.30), r * 0.25, u * 0.24, f * 0.045, metal);
+    mb.box_axes(off(base, 0.0, 1.27 + bob, 0.21 + lean * 0.30), r * 0.06, u * 0.10, f * 0.03, gold);
+    mb.box_axes(off(base, 0.0, 1.10 + bob, 0.20 + lean * 0.30), r * 0.24, u * 0.035, f * 0.035, metal_dark);
+    // belt, buckle and side pouch
+    mb.box_axes(off(base, 0.0, 0.93 + bob, lean * 0.22), r * 0.31, u * 0.055, f * 0.185, leather);
+    mb.box_axes(off(base, 0.0, 0.93 + bob, 0.19 + lean * 0.22), r * 0.07, u * 0.06, f * 0.02, gold);
+    mb.box_axes(off(base, 0.31, 0.86 + bob, 0.08 + lean * 0.2), r * 0.07, u * 0.10, f * 0.09, leather);
+    // layered shoulder pauldrons
+    for sx in [-1.0f32, 1.0] {
+        mb.ellipsoid(off(base, sx * 0.33, 1.50 + bob, 0.05), V3::new(0.115, 0.085, 0.12), 7, 4, metal, 0.0);
+        mb.ellipsoid(off(base, sx * 0.40, 1.42 + bob, 0.05), V3::new(0.085, 0.065, 0.10), 6, 3, metal_dark, 0.0);
     }
+    // ---- legs and boots ----
+    let (kl, foot_l) = limb(&mut mb, base, r, u, f, -0.16, 0.92 + bob * 0.5, leg_l, 0.125, 0.43, 0.13, pants);
+    let (kr, foot_r) = limb(&mut mb, base, r, u, f, 0.16, 0.92 + bob * 0.5, leg_r, 0.125, 0.43, 0.13, pants);
+    mb.ellipsoid(kl + f * 0.10, V3::new(0.10, 0.10, 0.075), 6, 3, metal, 0.0);
+    mb.ellipsoid(kr + f * 0.10, V3::new(0.10, 0.10, 0.075), 6, 3, metal, 0.0);
+    for foot in [foot_l, foot_r] {
+        mb.box_axes(foot + u * 0.02 + f * 0.06, r * 0.14, u * 0.11, f * 0.21, boot);
+        mb.box_axes(foot + u * 0.12 + f * 0.01, r * 0.145, u * 0.045, f * 0.155, leather);
+        mb.box_axes(foot + u * 0.00 + f * 0.20, r * 0.12, u * 0.07, f * 0.09, metal_dark);
+    }
+    // ---- arms, sleeves, bracers and gloves ----
+    let (jl, hand_l) = limb(&mut mb, base, r, u, f, -0.36, 1.47 + bob, arm_l, 0.105, 0.33, 0.115, tunic_dark);
+    let (jr, hand_r) = limb(&mut mb, base, r, u, f, 0.36, 1.47 + bob, arm_r, 0.105, 0.33, 0.115, tunic_dark);
+    mb.ellipsoid(jl + f * 0.02, V3::new(0.115, 0.09, 0.115), 7, 4, metal, 0.0);
+    mb.ellipsoid(jr + f * 0.02, V3::new(0.115, 0.09, 0.115), 7, 4, metal, 0.0);
+    mb.box_axes(hand_l + u * 0.05, r * 0.105, u * 0.10, f * 0.105, metal);
+    mb.box_axes(hand_r + u * 0.05, r * 0.105, u * 0.10, f * 0.105, metal);
+    mb.ellipsoid(hand_l, V3::splat(0.09), 6, 4, leather, 0.0);
+    mb.ellipsoid(hand_r, V3::splat(0.09), 6, 4, leather, 0.0);
+    // ---- head, hair, circlet and face ----
+    let head_c = off(base, 0.0, 1.74 + bob, 0.03 + lean * 0.45);
+    mb.ellipsoid(head_c, V3::new(0.19, 0.21, 0.19), 9, 6, skin, 0.0);
+    mb.ellipsoid(head_c - u * 0.06 + f * 0.03, V3::new(0.16, 0.13, 0.16), 8, 4, skin, 0.0);
+    // hair cap, back hair, side locks and fringe
+    mb.ellipsoid(head_c + u * 0.09 - f * 0.03, V3::new(0.205, 0.15, 0.205), 9, 4, hair, 0.0);
+    mb.ellipsoid(head_c + u * 0.02 - f * 0.10, V3::new(0.19, 0.17, 0.13), 8, 4, hair, 0.0);
+    for sx in [-1.0f32, 1.0] {
+        mb.ellipsoid(head_c + r * (sx * 0.17) + u * 0.02 - f * 0.02, V3::new(0.05, 0.13, 0.10), 6, 3, hair, 0.0);
+    }
+    mb.box_axes(head_c + u * 0.125 + f * 0.145, r * 0.16, u * 0.045, f * 0.05, hair);
+    // gold circlet with a gem
+    mb.box_axes(head_c + u * 0.082 + f * 0.172, r * 0.165, u * 0.024, f * 0.03, gold);
+    mb.box_axes(head_c + u * 0.082 + r * 0.182, f * 0.13, u * 0.024, r * 0.03, gold);
+    mb.box_axes(head_c + u * 0.082 - r * 0.182, f * 0.13, u * 0.024, r * 0.03, gold);
+    mb.box_axes(head_c + u * 0.082 + f * 0.195, r * 0.032, u * 0.036, f * 0.02, [0.42, 0.85, 1.0, 1.0]);
+    // eyes, brows, nose and mouth
+    for sx in [-1.0f32, 1.0] {
+        mb.box_axes(head_c + r * (sx * 0.072) + f * 0.183 + u * 0.005, r * 0.030, u * 0.032, f * 0.02, [0.12, 0.10, 0.14, 1.0]);
+        mb.box_axes(head_c + r * (sx * 0.072) + f * 0.181 + u * 0.060, r * 0.040, u * 0.010, f * 0.02, hair);
+    }
+    mb.box_axes(head_c + f * 0.19 - u * 0.025, r * 0.022, u * 0.042, f * 0.03, [0.86, 0.70, 0.55, 1.0]);
+    mb.box_axes(head_c + f * 0.178 - u * 0.088, r * 0.055, u * 0.014, f * 0.02, [0.62, 0.36, 0.32, 1.0]);
     add_mb(out, mb);
 }
 
@@ -1462,11 +1530,28 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
     }
     let cam_u = cam_r.cross(cam_f).norm();
 
-    // Distant floating islands.
-    world::add_sky_isles(opaque, focus.x, focus.z, 2);
+    // Distant floating islands: drawn with the far-sky fog so they read clearly.
+    world::add_sky_isles(distant, focus.x, focus.z, 2);
 
     // Water surface first in the transparent list.
     add_water(alpha, focus, g.time, g.sky.sun_dir);
+
+    // Drifting light motes around the player (dust, petals and fireflies).
+    {
+        let night = g.sky.star_alpha;
+        let warm = if night > 0.3 { [0.78, 0.86, 1.0] } else { [1.0, 0.86, 0.70] };
+        for i in 0..44 {
+            let fi = i as f32;
+            let ang = fi * 2.399 + g.time * (0.10 + (i % 5) as f32 * 0.03);
+            let rad = 5.0 + (i % 9) as f32 * 3.4 + (g.time * 0.3 + fi).sin() * 1.2;
+            let px = focus.x + ang.cos() * rad;
+            let pz = focus.z + ang.sin() * rad;
+            let py = focus.y + 0.9 + ((fi * 1.7).sin() * 0.5 + 0.5) * 3.2 + (g.time * 0.6 + fi * 0.7).sin() * 0.35;
+            let tw = 0.5 + 0.5 * (g.time * 1.3 + fi * 1.7).sin();
+            let col = [warm[0], warm[1], warm[2], 0.14 + 0.26 * tw];
+            add_billboard(alpha, V3::new(px, py, pz), cam_r, cam_u, 0.07 + 0.05 * (i % 3) as f32, col);
+        }
+    }
 
     let p = &g.player;
     let show_player = g.screen != Screen::Title && p.pos.y.is_finite();
@@ -1618,3 +1703,26 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
     }
 }
 
+
+/// Debug helper for the desktop preview tool: all world vertices for the current frame.
+pub fn debug_frame_vertices(g: &Game) -> (Vec<WorldVertex>, Vec<WorldVertex>) {
+    let mut opaque = Vec::new();
+    let mut alpha = Vec::new();
+    let mut distant = Vec::new();
+    build_dynamic(g, &mut opaque, &mut alpha, &mut distant);
+    let focus = g.focus_point();
+    let pcx = (focus.x / world::CHUNK).floor() as i32;
+    let pcz = (focus.z / world::CHUNK).floor() as i32;
+    let r = g.chunk_radius().clamp(2, 5);
+    for dz in -r..=r {
+        for dx in -r..=r {
+            if dx * dx + dz * dz > r * r + 3 {
+                continue;
+            }
+            let mesh = world::build_chunk(pcx + dx, pcz + dz);
+            mesh.append_to(&mut opaque);
+        }
+    }
+    opaque.extend(distant);
+    (opaque, alpha)
+}
