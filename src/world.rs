@@ -2,7 +2,7 @@
 //! plus native chunk meshes for terrain, forests, settlements and sky islands.
 
 use crate::math::{clamp, lerp, rgb, rgba, smoothstep, V3};
-use crate::mesh::{MeshBuilder, MeshData};
+use crate::mesh::{MeshBuilder, MeshData, MAT_EMISSIVE, MAT_LEAF, MAT_PLASTER, MAT_ROCK, MAT_ROOF, MAT_STONE, MAT_TERRAIN, MAT_WATERFALL, MAT_WOOD};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -798,8 +798,11 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
         mb.box_yaw(V3::new(p.x, wy, p.z), ax, ay, az, yaw, col);
     };
     // stone plinth and timber-framed ground floor
+    mb.set_mat(MAT_STONE);
     bx(mb, 0.0, 0.0, y + 0.28, hx + 0.16, 0.28, hz + 0.16, wall_dark);
+    mb.set_mat(MAT_PLASTER);
     bx(mb, 0.0, 0.0, y + 1.50, hx, 1.30, hz, wall);
+    mb.set_mat(MAT_WOOD);
     for sx in [-1.0f32, 1.0] {
         for sz in [-1.0f32, 1.0] {
             bx(mb, sx * hx, sz * hz, y + 1.50, 0.17, 1.30, 0.17, wood);
@@ -809,7 +812,9 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
     // jettied upper floor that overhangs the ground floor
     let ux = hx * 1.07;
     let uz = hz * 1.07;
+    mb.set_mat(MAT_PLASTER);
     bx(mb, 0.0, 0.0, y + 3.52, ux, 0.72, uz, wall);
+    mb.set_mat(MAT_WOOD);
     bx(mb, 0.0, uz + 0.05, y + 3.52, ux + 0.04, 0.10, 0.06, wood);
     bx(mb, 0.0, -uz - 0.05, y + 3.52, ux + 0.04, 0.10, 0.06, wood);
     for sx in [-1.0f32, 1.0] {
@@ -819,8 +824,10 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
     }
     // door with stone lintel
     bx(mb, 0.0, hz + 0.07, y + 0.98, 0.62, 0.98, 0.08, wood);
+    mb.set_mat(MAT_STONE);
     bx(mb, 0.0, hz + 0.10, y + 1.98, 0.78, 0.10, 0.10, wall_dark);
     // warm lit windows: ground floor and upper floor, front, back and sides
+    mb.set_mat(MAT_EMISSIVE);
     for sx in [-0.60f32, 0.60] {
         bx(mb, sx * hx, hz + 0.08, y + 1.42, 0.36, 0.38, 0.07, win);
         bx(mb, sx * hx, -hz - 0.08, y + 1.42, 0.36, 0.38, 0.07, win);
@@ -832,18 +839,24 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
         bx(mb, -ux - 0.08, sz * uz, y + 3.56, 0.07, 0.44, 0.40, win);
     }
     // steep slate roof with an overhanging eave and a ridge cap
+    mb.set_mat(MAT_ROOF);
     mb.pyramid(V3::new(x, y + 4.22, z), ux + 0.75, uz + 0.75, 2.9 + hx * 0.16, roof);
     mb.box_yaw(V3::new(x, y + 4.26, z), ux + 0.78, 0.09, uz + 0.78, yaw, roof_dark);
     // front dormer
     let p = loc(0.0, uz * 0.52);
     let dy = y + 4.9;
+    mb.set_mat(MAT_PLASTER);
     mb.box_yaw(V3::new(p.x, dy, p.z), 0.55, 0.55, 0.50, yaw, wall);
+    mb.set_mat(MAT_ROOF);
     mb.pyramid(V3::new(p.x, dy + 0.55, p.z), 0.78, 0.68, 0.85, roof_dark);
+    mb.set_mat(MAT_EMISSIVE);
     let p = loc(0.0, uz * 0.52 + 0.52);
     mb.box_yaw(V3::new(p.x, dy, p.z), 0.28, 0.30, 0.06, yaw, win);
     // stone chimney
+    mb.set_mat(MAT_STONE);
     let p = loc(hx * 0.55, -hz * 0.35);
     mb.box_yaw(V3::new(p.x, y + 6.3, p.z), 0.36, 1.6, 0.36, yaw, wall_dark);
+    mb.set_mat(MAT_ROOF);
     mb.box_yaw(V3::new(p.x, y + 7.95, p.z), 0.46, 0.14, 0.46, yaw, roof_dark);
     // some houses carry a round corner tower with a tall conical roof
     if style % 2 == 1 {
@@ -851,6 +864,7 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
         let ty = height_at(p.x, p.z) - 0.2;
         add_tower(mb, p.x, p.z, ty, 1.7, 7.6, 3.4, roof);
     }
+    mb.set_mat(0.0);
 }
 
 /// Round stone tower with a tall conical roof, like the towers around the settlements.
@@ -860,12 +874,16 @@ fn add_tower(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, radius: f32, height: 
     let wood = rgba(0x4A3223, 1.0);
     let win = rgba(0xFFD27A, 1.0);
     let roof_dark = shade(roof_col, 0.72);
+    mb.set_mat(MAT_STONE);
     mb.prism(V3::new(x, y - 0.6, z), radius * 1.10, radius, height + 0.6, 12, stone);
     mb.prism(V3::new(x, y - 0.2, z), radius * 1.18, radius * 1.15, 1.3, 12, stone_dark);
     mb.prism(V3::new(x, y + height - 1.3, z), radius * 1.16, radius * 1.16, 1.3, 12, stone_dark);
+    mb.set_mat(MAT_WOOD);
     mb.prism(V3::new(x, y + height, z), radius * 1.26, radius * 1.10, 0.55, 12, wood);
+    mb.set_mat(MAT_ROOF);
     mb.cone(V3::new(x, y + height + 0.5, z), radius * 1.36, roof_h, 12, roof_col);
     mb.prism(V3::new(x, y + height + 0.4, z), radius * 1.40, radius * 1.36, 0.22, 12, roof_dark);
+    mb.set_mat(MAT_EMISSIVE);
     for k in 0..3 {
         let a = k as f32 * 2.1 + radius;
         let wy = y + height * (0.42 + 0.17 * k as f32);
@@ -873,6 +891,7 @@ fn add_tower(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, radius: f32, height: 
         let wz = z + a.sin() * radius * 0.96;
         mb.box_yaw(V3::new(wx, wy, wz), 0.30, 0.55, 0.10, -a + std::f32::consts::FRAC_PI_2, win);
     }
+    mb.set_mat(0.0);
 }
 
 fn add_crystal_beacon(mb: &mut MeshBuilder, x: f32, z: f32, big: bool) {
@@ -882,14 +901,17 @@ fn add_crystal_beacon(mb: &mut MeshBuilder, x: f32, z: f32, big: bool) {
     let pale = rgba(0xD8FCFF, 1.0);
     let rad = if big { 2.4 } else { 1.6 };
     let hgt = if big { 7.5 } else { 4.6 };
+    mb.set_mat(MAT_STONE);
     mb.prism(V3::new(x, y, z), rad * 1.35, rad * 1.05, 0.35, 8, stone);
     // faceted crystal: a prism base plus a pyramid tip, all unlit so it glows at night.
     let mut glow = MeshBuilder::new();
+    glow.set_mat(MAT_EMISSIVE);
     glow.prism(V3::new(x, y + 0.35, z), rad * 0.65, rad, hgt, 5, cyan);
     glow.pyramid(V3::new(x, y + 0.35 + hgt, z), rad * 0.98, rad * 1.15, rad * 2.6, pale);
     // inner white core
     glow.prism(V3::new(x, y + 0.6, z), rad * 0.2, rad * 0.32, hgt * 0.85, 4, pale);
     mb.append_mesh(glow);
+    mb.set_mat(0.0);
 }
 
 fn add_giant_tree(mb: &mut MeshBuilder, x: f32, z: f32) {
@@ -949,10 +971,13 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
                 let stone2 = rgba(0x736D62, 1.0);
                 let roof = rgba(0x2E4F7A, 1.0);
                 let win = rgba(0xFFD27A, 1.0);
+                mb.set_mat(MAT_STONE);
                 mb.box_yaw(V3::new(px, y + 6.5, pz), 9.0, 6.5, 8.0, yaw, stone);
                 mb.box_yaw(V3::new(px, y + 0.6, pz), 10.0, 0.6, 9.0, yaw, stone2);
                 mb.box_yaw(V3::new(px, y + 13.4, pz), 10.0, 0.45, 9.0, yaw, stone2);
+                mb.set_mat(MAT_ROOF);
                 mb.pyramid(V3::new(px, y + 13.85, pz), 10.6, 9.6, 8.0, roof);
+                mb.set_mat(MAT_EMISSIVE);
                 mb.prism(V3::new(px, y + 21.8, pz), 0.35, 0.08, 7.0, 6, win);
                 for k in 0..3 {
                     let px2 = px + (k as f32 - 1.0) * 5.0;
@@ -977,6 +1002,7 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
                     let dz = bz - tz;
                     let half = (dx * dx + dz * dz).sqrt() * 0.5;
                     let wy = height_at(mx, mz);
+                    mb.set_mat(MAT_STONE);
                     mb.box_yaw(V3::new(mx, wy + 2.6, mz), half, 4.2, 2.4, (-dz).atan2(dx), stone);
                     // crenellations along the wall top
                     for c in 0..5 {
@@ -995,11 +1021,14 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
             let stone = rgba(0x9B8E76, 1.0);
             let gold = rgba(0xD9B25E, 1.0);
             let glow = rgba(0xFFE9A8, 1.0);
+            mb.set_mat(MAT_STONE);
             mb.box_yaw(V3::new(px, y + 2.0, pz), 28.0, 2.0, 28.0, yaw, stone);
             mb.box_yaw(V3::new(px, y + 6.0, pz), 21.0, 2.2, 21.0, yaw, stone);
             mb.box_yaw(V3::new(px, y + 10.0, pz), 14.0, 2.2, 14.0, yaw, stone);
+            mb.set_mat(0.0);
             mb.box_yaw(V3::new(px, y + 15.5, pz), 7.0, 3.5, 7.0, yaw, gold);
             let mut gl = MeshBuilder::new();
+            gl.set_mat(MAT_EMISSIVE);
             gl.prism(V3::new(px, y + 19.0, pz), 1.6, 2.2, 12.0, 6, glow);
             gl.pyramid(V3::new(px, y + 31.0, pz), 2.15, 2.15, 5.0, glow);
             mb.append_mesh(gl);
@@ -1008,6 +1037,7 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
             let (px, pz) = rot_local(s, 0.0, 0.0);
             let y = height_at(px, pz);
             let stone = rgba(0x8A8A8E, 0.95);
+            mb.set_mat(MAT_STONE);
             for i in 0..4 {
                 let (lx, lz) = match i {
                     0 => (-9.0, -9.0),
@@ -1025,8 +1055,21 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
             }
             mb.box_yaw(V3::new(px, y + 0.5, pz), 2.2, 0.5, 2.2, yaw, stone);
             let mut gl = MeshBuilder::new();
+            gl.set_mat(MAT_EMISSIVE);
             gl.prism(V3::new(px, y + 1.0, pz), 0.6, 0.9, 3.2, 5, rgba(0x9F7BFF, 1.0));
             mb.append_mesh(gl);
+            // stone portal arch facing the approach; the swirl disc is drawn in render.rs
+            let (p1x, p1z) = rot_local(s, -2.7, 6.5);
+            let (p2x, p2z) = rot_local(s, 2.7, 6.5);
+            let (mx, mz) = rot_local(s, 0.0, 6.5);
+            let by1 = height_at(p1x, p1z);
+            let by2 = height_at(p2x, p2z);
+            let my = (by1 + by2) * 0.5;
+            mb.set_mat(MAT_STONE);
+            mb.box_yaw(V3::new(p1x, by1 + 2.0, p1z), 0.55, 2.1, 0.55, yaw, stone);
+            mb.box_yaw(V3::new(p2x, by2 + 2.0, p2z), 0.55, 2.1, 0.55, yaw, stone);
+            mb.box_yaw(V3::new(mx, my + 4.2, mz), 3.3, 0.55, 0.62, yaw, stone);
+            mb.set_mat(0.0);
         }
         Kind::Camp => {
             let y = height_at(s.x, s.z);
@@ -1037,6 +1080,7 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
             let (bx, bz) = rot_local(s, 6.0, 3.0);
             mb.cone(V3::new(bx, height_at(bx, bz), bz), 3.2, 3.6, 7, tent2);
             let mut gl = MeshBuilder::new();
+            gl.set_mat(MAT_EMISSIVE);
             gl.ellipsoid(V3::new(s.x, y + 0.7, s.z), V3::splat(0.7), 6, 3, rgba(0xFF8A3A, 1.0), 0.0);
             mb.append_mesh(gl);
         }
@@ -1068,9 +1112,11 @@ fn add_tree(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, biome: Biome, r: f32, 
     let la2 = shade(rgba(leaf_a, 1.0), tone * 0.86);
     let lb2 = shade(rgba(leaf_b, 1.0), tone * 1.08);
     // tapered trunk with a flared base
+    mb.set_mat(MAT_WOOD);
     mb.prism(V3::new(x, h - 0.2, z), 0.42 + r * 0.20, 0.24 + r * 0.10, trunk_h + 0.2, 6, trunk_dark);
     mb.prism(V3::new(x, h + trunk_h - 0.4, z), 0.30 + r * 0.12, 0.20 + r * 0.08, 1.0, 6, trunk);
     let base = V3::new(x, h + trunk_h - 0.3, z);
+    mb.set_mat(MAT_LEAF);
     let broadleaf = biome == Biome::Blossom || (biome == Biome::Meadow && seed % 3 == 0);
     if broadleaf {
         let rr = 1.45 + r * 0.85;
@@ -1110,6 +1156,7 @@ fn add_tree(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, biome: Biome, r: f32, 
 }
 
 fn add_bush(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, col: [f32; 4], r: f32, seed: i32) {
+    mb.set_mat(MAT_LEAF);
     for k in 0..3 {
         let a = k as f32 * 2.1 + (seed % 7) as f32 * 0.3;
         let d = r * 0.55;
@@ -1125,6 +1172,7 @@ fn add_bush(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, col: [f32; 4], r: f32,
 }
 
 fn add_grass_tuft(mb: &mut MeshBuilder, x: f32, z: f32, h: f32, seed: i32) {
+    mb.set_mat(MAT_LEAF);
     let col = shade(rgba(0x6DA53E, 1.0), 0.85 + (seed % 5) as f32 * 0.07);
     for k in 0..3 {
         let a = k as f32 * 2.1 + seed as f32 * 0.7;
@@ -1168,7 +1216,8 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
             cols[j][i] = terrain_color(b, x, z, hs[j][i], slope);
         }
     }
-    // Grid vertices (sharing normals and colors).
+    // Grid vertices (sharing normals and colors), terrain material.
+    mb.set_mat(MAT_TERRAIN);
     for j in 0..n {
         for i in 0..n {
             let p = V3::new(x0 + i as f32 * step, hs[j][i], z0 + j as f32 * step);
@@ -1188,6 +1237,7 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
         }
     }
 
+    mb.set_mat(0.0);
     // Scattered trees and rocks on an 8m jittered grid.
     for j in 0..CELLS {
         for i in 0..CELLS {
@@ -1223,7 +1273,9 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
             } else if slope < 0.8 && h3 > 0.90 && h3 < 0.955 {
                 let rr = 0.5 + h4 * 1.1;
                 let rock = if biome == Biome::Snow { rgba(0x9AA0A8, 1.0) } else { rgba(0x777571, 1.0) };
+                mb.set_mat(MAT_ROCK);
                 mb.ellipsoid(V3::new(wx, h + rr * 0.35, wz), V3::new(rr, rr * 0.72, rr * 1.1), 6, 4, rock, h4 * 6.0);
+                mb.set_mat(0.0);
             } else if biome == Biome::Meadow && h3 > 0.65 && h3 < 0.73 {
                 // flower patch (tiny unlit dots)
                 let c = if h4 > 0.5 { rgba(0xFFE08A, 1.0) } else { rgba(0xFF9DC2, 1.0) };
@@ -1288,10 +1340,12 @@ pub fn add_sky_isles(out: &mut Vec<crate::mesh::WorldVertex>, x: f32, z: f32, ra
             let leaf = rgba(0x2F7A3E, 1.0);
             let leaf2 = rgba(0x4E9B50, 1.0);
             // domed rocky island body with layered strata underneath
+            mb.set_mat(MAT_ROCK);
             mb.ellipsoid(V3::new(ix, iy, iz), V3::new(r, r * 0.30, r), 12, 5, rock, 0.0);
             mb.ellipsoid(V3::new(ix, iy - r * 0.24, iz), V3::new(r * 0.86, r * 0.30, r * 0.86), 10, 4, rock_mid, 0.0);
             mb.ellipsoid(V3::new(ix, iy - r * 0.50, iz), V3::new(r * 0.60, r * 0.30, r * 0.60), 9, 3, rock_dark, 0.0);
             // grassy cap and a few soft mounds
+            mb.set_mat(MAT_TERRAIN);
             mb.ellipsoid(V3::new(ix, iy + r * 0.16, iz), V3::new(r * 0.99, r * 0.13, r * 0.99), 12, 3, grass, 0.0);
             for k in 0..5 {
                 let ang = k as f32 * 1.26 + hash2(a * 7, b * 11 + k, 9010) * 1.5;
@@ -1306,6 +1360,7 @@ pub fn add_sky_isles(out: &mut Vec<crate::mesh::WorldVertex>, x: f32, z: f32, ra
                 );
             }
             // hanging rock spires of different lengths, like the original island roots
+            mb.set_mat(MAT_ROCK);
             for k in 0..8 {
                 let ang = k as f32 * 0.898 + hash2(a * 13 + k, b * 17, 9020) * 0.9;
                 let d = (0.10 + 0.64 * hash2(a * 11 + k, b * 7 + 1, 9021)) * r;
@@ -1317,6 +1372,7 @@ pub fn add_sky_isles(out: &mut Vec<crate::mesh::WorldVertex>, x: f32, z: f32, ra
                 mb.cone(V3::new(px, py, pz), rad, -len, 6, if k % 2 == 0 { rock_dark } else { rock_mid });
             }
             // a small copse of trees on top
+            mb.set_mat(MAT_LEAF);
             for k in 0..6 {
                 let ang = k as f32 * 1.05 + hash2(a * 3 + k, b * 5, 9016) * 2.2;
                 let d = (0.18 + 0.60 * hash2(a * 9 + k, b, 9017)) * r;
@@ -1327,18 +1383,8 @@ pub fn add_sky_isles(out: &mut Vec<crate::mesh::WorldVertex>, x: f32, z: f32, ra
                 mb.cone(V3::new(px, py, pz), 3.2 + th * 0.16, th, 6, leaf);
                 mb.cone(V3::new(px, py + th * 0.45, pz), 2.2 + th * 0.10, th * 0.75, 6, leaf2);
             }
-            // pale waterfall ribbon spilling off one rim
-            let wa = hash2(a, b, 9030) * std::f32::consts::TAU;
-            let wx = ix + wa.cos() * r * 0.86;
-            let wz = iz + wa.sin() * r * 0.86;
-            mb.box_axes(
-                V3::new(wx, iy - r * 0.45, wz),
-                V3::new(-wa.sin() * r * 0.10, 0.0, wa.cos() * r * 0.10),
-                V3::new(0.0, r * 0.85, 0.0),
-                V3::new(wa.cos() * r * 0.035, 0.0, wa.sin() * r * 0.035),
-                rgba(0xA8E4F4, 0.9),
-            );
-            // glowing crystals underneath
+            // glowing crystals underneath (waterfalls are additive strips, see add_waterfalls)
+            mb.set_mat(MAT_EMISSIVE);
             for k in 0..2 {
                 let ang = k as f32 * 2.6 + hash2(a, b, 9031) * 3.0;
                 let d = r * (0.25 + 0.25 * k as f32);
@@ -1347,6 +1393,72 @@ pub fn add_sky_isles(out: &mut Vec<crate::mesh::WorldVertex>, x: f32, z: f32, ra
         }
     }
     mb.finish().append_to(out);
+}
+
+/// Additive waterfall ribbons for nearby sky islands (MAT_WATERFALL strips, camera-facing).
+/// The shader scrolls bright streaks down the strip; the quad columns carry U 0..1 and V 0..1.
+pub fn add_waterfalls(out: &mut Vec<crate::mesh::WorldVertex>, cam_right: V3, x: f32, z: f32, radius_cells: i32) {
+    const CELL: f32 = 384.0;
+    let scx = (x / CELL).floor() as i32;
+    let scz = (z / CELL).floor() as i32;
+    for a in (scx - radius_cells)..=(scx + radius_cells) {
+        for b in (scz - radius_cells)..=(scz + radius_cells) {
+            if hash2(a, b, 9001) > isles_density() {
+                continue;
+            }
+            let ix = (a as f32 + 0.2 + hash2(a, b, 9002) * 0.6) * CELL;
+            let iz = (b as f32 + 0.2 + hash2(a, b, 9003) * 0.6) * CELL;
+            let iy = 150.0 + hash2(a, b, 9004) * 120.0;
+            let r = 26.0 + hash2(a, b, 9005) * 30.0;
+            if ((ix - x).powi(2) + (iz - z).powi(2)).sqrt() > 1100.0 {
+                continue;
+            }
+            let wa = hash2(a, b, 9030) * std::f32::consts::TAU;
+            let out_dir = V3::new(wa.cos(), 0.0, wa.sin());
+            let tang = V3::new(-wa.sin(), 0.0, wa.cos());
+            let top = V3::new(ix + out_dir.x * r * 0.88, iy - r * 0.02, iz + out_dir.z * r * 0.88);
+            let len = r * 1.55;
+            let w0 = r * 0.085;
+            // Face the camera: drop the tangent part of the camera right vector.
+            let mut across = cam_right - tang * cam_right.dot(tang);
+            if across.len() < 0.05 {
+                across = out_dir;
+            }
+            across = across.norm();
+            let cols = 3usize;
+            let rows = 6usize;
+            let nrm = out_dir;
+            let mut grid = [[V3::ZERO; 4]; 7];
+            for j in 0..=rows {
+                let v = j as f32 / rows as f32;
+                let w = w0 * (1.0 + 1.3 * v);
+                let centre = top - V3::new(0.0, len * v, 0.0) + out_dir * (len * 0.22 * v * v) + tang * ((v * 5.0 + a as f32).sin() * w0 * 0.25);
+                for i in 0..=cols {
+                    let u = i as f32 / cols as f32;
+                    grid[j][i] = centre + across * ((u - 0.5) * w);
+                }
+            }
+            let col = [1.0, 1.0, 1.0, 1.0];
+            for j in 0..rows {
+                for i in 0..cols {
+                    let u0 = i as f32 / cols as f32;
+                    let u1 = (i + 1) as f32 / cols as f32;
+                    let v0 = j as f32 / rows as f32;
+                    let v1 = (j + 1) as f32 / rows as f32;
+                    let p00 = grid[j][i];
+                    let p10 = grid[j][i + 1];
+                    let p11 = grid[j + 1][i + 1];
+                    let p01 = grid[j + 1][i];
+                    out.push(crate::mesh::WorldVertex::special(p00, nrm, col, MAT_WATERFALL, u0, v0));
+                    out.push(crate::mesh::WorldVertex::special(p10, nrm, col, MAT_WATERFALL, u1, v0));
+                    out.push(crate::mesh::WorldVertex::special(p11, nrm, col, MAT_WATERFALL, u1, v1));
+                    out.push(crate::mesh::WorldVertex::special(p00, nrm, col, MAT_WATERFALL, u0, v0));
+                    out.push(crate::mesh::WorldVertex::special(p11, nrm, col, MAT_WATERFALL, u1, v1));
+                    out.push(crate::mesh::WorldVertex::special(p01, nrm, col, MAT_WATERFALL, u0, v1));
+                }
+            }
+        }
+    }
 }
 
 /// Ground height on a nearby sky island, if the (x,z) footprint contains one and

@@ -1,11 +1,32 @@
 use crate::math::{V3};
 
+/// Material ids shared with the world shader (WORLD_FS in render.rs).
+/// 0 generic, 1 terrain, 2 stone masonry, 3 roof shingle, 4 plaster, 5 wood bark, 6 rock, 7 foliage,
+/// 8 unlit additive (no fog), 9 unlit with fog (crystals, lit windows), 10 water, 11 waterfall, 12 portal.
+pub const MAT_GENERIC: f32 = 0.0;
+pub const MAT_TERRAIN: f32 = 1.0;
+pub const MAT_STONE: f32 = 2.0;
+pub const MAT_ROOF: f32 = 3.0;
+pub const MAT_PLASTER: f32 = 4.0;
+pub const MAT_WOOD: f32 = 5.0;
+pub const MAT_ROCK: f32 = 6.0;
+pub const MAT_LEAF: f32 = 7.0;
+pub const MAT_UNLIT: f32 = 8.0;
+pub const MAT_EMISSIVE: f32 = 9.0;
+pub const MAT_WATER: f32 = 10.0;
+pub const MAT_WATERFALL: f32 = 11.0;
+pub const MAT_PORTAL: f32 = 12.0;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct WorldVertex {
     pub pos: [f32; 3],
     pub norm: [f32; 3],
     pub color: [f32; 4],
+    /// Material id, see MAT_* constants.
+    pub mat: f32,
+    /// Explicit UV for special materials (waterfall, portal). Other materials use world-projected UVs.
+    pub uv: [f32; 2],
 }
 
 impl WorldVertex {
@@ -14,6 +35,26 @@ impl WorldVertex {
             pos: [p.x, p.y, p.z],
             norm: [n.x, n.y, n.z],
             color: c,
+            mat: 0.0,
+            uv: [0.0, 0.0],
+        }
+    }
+    pub fn with_mat(p: V3, n: V3, c: [f32; 4], mat: f32) -> Self {
+        Self {
+            pos: [p.x, p.y, p.z],
+            norm: [n.x, n.y, n.z],
+            color: c,
+            mat,
+            uv: [0.0, 0.0],
+        }
+    }
+    pub fn special(p: V3, n: V3, c: [f32; 4], mat: f32, u: f32, v: f32) -> Self {
+        Self {
+            pos: [p.x, p.y, p.z],
+            norm: [n.x, n.y, n.z],
+            color: c,
+            mat,
+            uv: [u, v],
         }
     }
 }
@@ -28,6 +69,8 @@ pub struct MeshData {
 pub struct MeshBuilder {
     pub verts: Vec<WorldVertex>,
     pub idx: Vec<u16>,
+    /// Material id assigned to every vertex added from now on.
+    pub cur_mat: f32,
 }
 
 impl MeshBuilder {
@@ -35,12 +78,18 @@ impl MeshBuilder {
         Self {
             verts: Vec::new(),
             idx: Vec::new(),
+            cur_mat: 0.0,
         }
+    }
+
+    /// Select the material for all following geometry (MAT_* constants in this module).
+    pub fn set_mat(&mut self, m: f32) {
+        self.cur_mat = m;
     }
 
     pub fn vert(&mut self, p: V3, n: V3, c: [f32; 4]) -> u16 {
         let i = self.verts.len();
-        self.verts.push(WorldVertex::new(p, n, c));
+        self.verts.push(WorldVertex::with_mat(p, n, c, self.cur_mat));
         i as u16
     }
 
@@ -171,7 +220,7 @@ impl MeshBuilder {
                 let p = V3::new(center.x + rx, center.y + y * radii.y, center.z + rz);
                 let (nx0, nz0) = rot(ux / radii.x, uz / radii.z);
                 let n = V3::new(nx0, y / radii.y, nz0).norm();
-                self.verts.push(WorldVertex::new(p, n, color));
+                self.verts.push(WorldVertex::with_mat(p, n, color, self.cur_mat));
             }
         }
         let row = (segs + 1) as u16;

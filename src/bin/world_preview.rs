@@ -5,6 +5,18 @@ use aetheria::math::V3;
 use aetheria::ui::{self, UiBatch};
 use std::io::Write;
 
+#[derive(Clone, Copy)]
+struct WorldV {
+    x: f32,
+    y: f32,
+    z: f32,
+    col: [f32; 4],
+    pos: [f32; 3],
+    norm: [f32; 3],
+    mat: f32,
+    uv: [f32; 2],
+}
+
 struct Canvas {
     w: usize,
     h: usize,
@@ -78,6 +90,67 @@ impl Canvas {
             }
         }
     }
+    /// Per-pixel shaded triangle: interpolates the world attributes and calls `f` for every pixel
+    /// (mirrors the fragment shader, so procedural textures and the water/waterfall/portal branches
+    /// look like the GPU pass instead of being linearly interpolated across vertices).
+    fn fill_tri_px<F: Fn(V3, V3, [f32; 4], f32, [f32; 2]) -> [f32; 4]>(&mut self, p: &[WorldV; 3], depth_test: bool, additive: bool, f: &F) {
+        let depth_write = depth_test && !additive;
+        let (x0, y0) = (p[0].x, p[0].y);
+        let (x1, y1) = (p[1].x, p[1].y);
+        let (x2, y2) = (p[2].x, p[2].y);
+        let den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+        if den.abs() < 1e-7 {
+            return;
+        }
+        let minx = x0.min(x1).min(x2).floor().max(0.0) as usize;
+        let maxx = (x0.max(x1).max(x2).ceil() as usize).min(self.w);
+        let miny = y0.min(y1).min(y2).floor().max(0.0) as usize;
+        let maxy = (y0.max(y1).max(y2).ceil() as usize).min(self.h);
+        let eps = -1e-4;
+        for y in miny..maxy {
+            let py = y as f32 + 0.5;
+            for x in minx..maxx {
+                let pxf = x as f32 + 0.5;
+                let w0 = ((y1 - y2) * (pxf - x2) + (x2 - x1) * (py - y2)) / den;
+                let w1 = ((y2 - y0) * (pxf - x2) + (x0 - x2) * (py - y2)) / den;
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= eps && w1 >= eps && w2 >= eps {
+                    let z = p[0].z * w0 + p[1].z * w1 + p[2].z * w2;
+                    let idx = y * self.w + x;
+                    if depth_test && z >= self.zbuf[idx] {
+                        continue;
+                    }
+                    let mix3 = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| -> V3 {
+                        V3::new(
+                            a[0] * w0 + b[0] * w1 + c[0] * w2,
+                            a[1] * w0 + b[1] * w1 + c[1] * w2,
+                            a[2] * w0 + b[2] * w1 + c[2] * w2,
+                        )
+                    };
+                    let pos = mix3(p[0].pos, p[1].pos, p[2].pos);
+                    let norm = mix3(p[0].norm, p[1].norm, p[2].norm);
+                    let mut col = [0.0f32; 4];
+                    for k in 0..4 {
+                        col[k] = p[0].col[k] * w0 + p[1].col[k] * w1 + p[2].col[k] * w2;
+                    }
+                    let mat = p[0].mat * w0 + p[1].mat * w1 + p[2].mat * w2;
+                    let uv = [
+                        p[0].uv[0] * w0 + p[1].uv[0] * w1 + p[2].uv[0] * w2,
+                        p[0].uv[1] * w0 + p[1].uv[1] * w1 + p[2].uv[1] * w2,
+                    ];
+                    let out = f(pos, norm, col, mat, uv);
+                    if depth_write {
+                        self.zbuf[idx] = z;
+                    }
+                    if additive {
+                        self.blend_add(x, y, out);
+                    } else {
+                        self.blend(x, y, out);
+                    }
+                }
+            }
+        }
+    }
     fn draw_ui(&mut self, verts: &[ui::UiVertex]) {
         for t in verts.chunks_exact(3) {
             self.fill_tri(
@@ -96,6 +169,114 @@ impl Canvas {
         }
         std::fs::File::create(path).unwrap().write_all(&out).unwrap();
     }
+}
+
+// ---- CPU mirrors of the world shader textures (for desktop previews only) ----
+fn hashv(x: f32, y: f32) -> f32 {
+    ((x * 127.1 + y * 311.7).sin() * 43758.5453).rem_euclid(1.0)
+}
+fn vnoise(x: f32, y: f32) -> f32 {
+    let (ix, iy) = (x.floor(), y.floor());
+    let (mut fx, mut fy) = (x - ix, y - iy);
+    fx = fx * fx * (3.0 - 2.0 * fx);
+    fy = fy * fy * (3.0 - 2.0 * fy);
+    let a = hashv(ix, iy);
+    let b = hashv(ix + 1.0, iy);
+    let c = hashv(ix, iy + 1.0);
+    let d = hashv(ix + 1.0, iy + 1.0);
+    let top = a + (b - a) * fx;
+    let bot = c + (d - c) * fx;
+    top + (bot - top) * fy
+}
+fn fbm(mut x: f32, mut y: f32) -> f32 {
+    let mut a = 0.5f32;
+    let mut s = 0.0f32;
+    let mut n = 0.0f32;
+    for _ in 0..4 {
+        s += a * vnoise(x, y);
+        n += a;
+        a *= 0.5;
+        let nx = x * 2.03 + 11.7;
+        let ny = y * 2.03 + 7.3;
+        x = nx;
+        y = ny;
+    }
+    s / n
+}
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+fn sstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+fn tex_ground(u: f32, v: f32) -> [f32; 3] {
+    let n = fbm(u * 8.0, v * 8.0);
+    let g = fbm(u * 64.0, v * 64.0);
+    let s = fbm(u * 96.0, v * 12.0).max(fbm(u * 12.0, v * 96.0));
+    let blade = if s > 0.66 { 0.10 } else { 0.0 };
+    let pb = fbm(u * 32.0, v * 32.0);
+    let peb = if pb > 0.72 { (pb - 0.72) * 1.4 } else { 0.0 };
+    let l = 0.74 + (n - 0.5) * 0.80 + (g - 0.5) * 0.45 + blade * 1.6 + peb * 0.9;
+    [l, l * (1.01 + blade * 0.08), l * 0.94]
+}
+fn tex_masonry(u: f32, v: f32) -> [f32; 3] {
+    let rows = 8.0f32;
+    let row = (v * rows).floor();
+    let by = v * rows - row;
+    let cx = u * 4.0 + (row % 2.0) * 0.5;
+    let col = cx.floor();
+    let bx = cx - col;
+    let w = (fbm(u * 24.0, v * 24.0) - 0.5) * 0.06;
+    let ex = bx.min(1.0 - bx) + w;
+    let ey = by.min(1.0 - by) * 0.5 + w;
+    let mortar = ex < 0.035 || ey < 0.035;
+    let tone = 0.74 + hashv(col.rem_euclid(4.0), row) * 0.24;
+    let n = fbm(u * 32.0, v * 32.0);
+    let pit = if fbm(u * 64.0, v * 64.0) > 0.7 { 0.86 } else { 1.0 };
+    let bevel = if by < 0.14 { 1.10 } else if by > 0.84 { 0.84 } else if bx < 0.07 { 1.06 } else if bx > 0.93 { 0.88 } else { 1.0 };
+    let moss = if fbm(u * 5.0, v * 5.0) > 0.62 && (mortar || by > 0.75) { 1.0 } else { 0.0 };
+    let l = if mortar { 0.48 + n * 0.08 } else { tone * (0.82 + 0.2 * n) * bevel * pit };
+    [l * lerp(1.0, 0.84, moss), l * 0.98, l * lerp(0.94, 0.72, moss)]
+}
+fn tex_shingle(u: f32, v: f32) -> [f32; 3] {
+    let rows = 10.0f32;
+    let row = (v * rows).floor();
+    let by = v * rows - row;
+    let cx = u * 8.0 + (row % 2.0) * 0.5;
+    let col = cx.floor();
+    let bx = cx - col;
+    let rnd = if by > 0.72 { ((bx - 0.5).abs() * 2.0).powi(2) * 0.28 } else { 0.0 };
+    let gap = bx < 0.05 || by > 0.93 - rnd;
+    let l = if gap { 0.42 } else { (0.74 + hashv(col.rem_euclid(8.0), row) * 0.24) * (0.80 + by * 0.32) * (0.92 + fbm(u * 40.0, v * 40.0) * 0.16) };
+    [l, l * 0.97, l * 0.94]
+}
+fn tex_plaster(u: f32, v: f32) -> [f32; 3] {
+    let n = fbm(u * 6.0, v * 6.0);
+    let g = fbm(u * 80.0, v * 80.0);
+    let crack = if 1.0 - (fbm(u * 9.0, v * 9.0) * 2.0 - 1.0).abs() > 0.965 { 0.80 } else { 1.0 };
+    let l = (0.88 + (n - 0.5) * 0.55 + (g - 0.5) * 0.30) * crack;
+    [l, l * 0.985, l * 0.95]
+}
+fn tex_wood(u: f32, v: f32) -> [f32; 3] {
+    let n = fbm(u * 12.0, v * 3.0);
+    let n2 = fbm(u * 48.0, v * 6.0);
+    let plank = if (u * 4.0).rem_euclid(1.0) < 0.04 { 0.6 } else { 1.0 };
+    let l = (0.60 + n * 0.45 - if n2 > 0.62 { 0.18 } else { 0.0 }) * plank;
+    [l, l * 0.96, l * 0.90]
+}
+fn tex_rock(u: f32, v: f32) -> [f32; 3] {
+    let n = fbm(u * 6.0, v * 6.0);
+    let r = 1.0 - (fbm(u * 10.0, v * 10.0) * 2.0 - 1.0).abs();
+    let crack = if r > 0.93 { 0.5 } else { 1.0 };
+    let l = (0.62 + n * 0.42) * crack;
+    [l, l * 0.98, l * 0.95]
+}
+fn tex_leaf(u: f32, v: f32) -> [f32; 3] {
+    let n = fbm(u * 16.0, v * 16.0);
+    let g = fbm(u * 48.0, v * 48.0);
+    let l = 0.72 + n * 0.30 + (g - 0.5) * 0.20;
+    [l, l, l * 0.96]
 }
 
 fn main() {
@@ -152,7 +333,65 @@ fn main() {
         let y = (1.0 - (c[1] / c[3] * 0.5 + 0.5)) * h as f32;
         Some((x, y, c[3]))
     };
-    let shade = |pos: V3, norm: V3, c: [f32; 4]| -> [f32; 4] {
+    let tm = g.time;
+    let shade = |pos: V3, norm: V3, c: [f32; 4], mat: f32, uv: [f32; 2]| -> [f32; 4] {
+        // Unlit, water, waterfall and portal materials mirror the GLSL branches.
+        if mat > 7.5 && mat < 9.5 {
+            return c;
+        }
+        if mat > 9.5 && mat < 10.5 {
+            let (px, pz) = (pos.x, pos.z);
+            let a1 = px * 0.31 + tm * 1.3;
+            let a2 = pz * 0.27 - tm * 1.1;
+            let a3 = (px + pz) * 0.52 + tm * 1.9;
+            let a4 = (px - pz * 1.3) * 0.9 - tm * 2.4;
+            let dx = a1.cos() * 0.31 + a3.cos() * 0.52 + a4.cos() * 0.9;
+            let dz = a2.cos() * 0.27 + a3.cos() * 0.52 - a4.cos() * 1.17;
+            let n = V3::new(dx * -0.1, 1.0, dz * -0.1).norm();
+            let vv = (cam - pos).norm();
+            let fres = (1.0 - n.dot(vv).clamp(0.0, 1.0)).max(0.0).powf(4.0);
+            let hh = (pal.sun_dir + vv).norm();
+            let spec = n.dot(hh).max(0.0).powf(90.0);
+            let m = (a3.sin() * 0.5 + 0.5) * 0.6;
+            let basec = [lerp(0.055, 0.227, m), lerp(0.228, 0.604, m), lerp(0.353, 0.690, m)];
+            let skyref = [lerp(pal.fog[0], 0.56, 0.55), lerp(pal.fog[1], 0.71, 0.55), lerp(pal.fog[2], 0.88, 0.55)];
+            let dist = ((pos.x - cam.x).powi(2) + (pos.y - cam.y).powi(2) + (pos.z - cam.z).powi(2)).sqrt();
+            let mut f = ((dist - fog0) / (fog1 - fog0)).clamp(0.0, 1.0);
+            f = f * f * (3.0 - 2.0 * f);
+            let mut out = [0.0f32; 3];
+            for k in 0..3 {
+                let v = lerp(basec[k], skyref[k], fres * 0.85) + pal.sun_color[k] * spec * 2.0;
+                out[k] = v * (1.0 - f) + pal.fog[k] * f;
+            }
+            return [out[0], out[1], out[2], (0.74 + fres * 0.24).clamp(0.0, 0.96)];
+        }
+        if mat > 10.5 && mat < 11.5 {
+            let (u, v) = (uv[0], uv[1]);
+            let streak = (v * 7.0 - tm * 1.9 + (u * 31.0 + tm * 0.4).sin() * 0.8).rem_euclid(1.0);
+            let edge = sstep(0.0, 0.28, u) * sstep(0.0, 0.28, 1.0 - u);
+            let s = (u * 46.0 + tm * 0.4).sin() * 0.5 + 0.6;
+            let fall = sstep(0.0, 0.06, v) * (1.0 - sstep(0.80, 1.0, v) * 0.5);
+            let k = (streak * 0.6 + 0.4) * s * edge * fall;
+            return [0.75 * k * c[0], 0.92 * k * c[1], 1.0 * k * c[2], edge * 0.85 * c[3]];
+        }
+        if mat > 11.5 {
+            let p = (uv[0] * 2.0 - 1.0, uv[1] * 2.0 - 1.0);
+            let r = (p.0 * p.0 + p.1 * p.1).sqrt();
+            let rot = tm * 1.2;
+            let (sr, cr) = rot.sin_cos();
+            let q = (p.0 * cr - p.1 * sr, p.0 * sr + p.1 * cr);
+            let sw = (q.0 * 7.0 + r * 10.0 - tm * 3.0).sin() * 0.5 + 0.5;
+            let edge = 1.0 - sstep(0.6, 1.0, r);
+            let ring = sstep(0.72, 0.82, r) * (1.0 - sstep(0.88, 0.98, r));
+            let k = edge * 0.9 + ring * 2.0;
+            let al = (edge * (sw * 0.5 + 0.5) + ring).clamp(0.0, 1.0);
+            return [
+                lerp(0.2, 0.95, sw) * k * c[0],
+                lerp(0.5, 0.5, sw) * k * c[1],
+                lerp(1.0, 1.0, sw) * k * c[2],
+                al * c[3],
+            ];
+        }
         let mut col = [c[0], c[1], c[2]];
         let nl = (norm.x * norm.x + norm.y * norm.y + norm.z * norm.z).sqrt();
         if nl > 0.05 {
@@ -176,6 +415,35 @@ fn main() {
                 col[k] *= gm;
             }
         }
+        // World-projected UVs and the matched procedural texture.
+        let an = [norm.x.abs(), norm.y.abs(), norm.z.abs()];
+        let (u, v) = if an[1] >= an[0] && an[1] >= an[2] {
+            (pos.x * 0.30, pos.z * 0.30)
+        } else if an[0] >= an[2] {
+            (pos.z * 0.30, pos.y * 0.30)
+        } else {
+            (pos.x * 0.30, pos.y * 0.30)
+        };
+        let tex = if mat > 0.5 && mat < 1.5 {
+            tex_ground(u, v)
+        } else if mat > 1.5 && mat < 2.5 {
+            tex_masonry(u, v)
+        } else if mat > 2.5 && mat < 3.5 {
+            tex_shingle(u, v)
+        } else if mat > 3.5 && mat < 4.5 {
+            tex_plaster(u, v)
+        } else if mat > 4.5 && mat < 5.5 {
+            tex_wood(u, v)
+        } else if mat > 5.5 && mat < 6.5 {
+            tex_rock(u, v)
+        } else if mat > 6.5 && mat < 7.5 {
+            tex_leaf(u, v)
+        } else {
+            [1.0, 1.0, 1.0]
+        };
+        for k in 0..3 {
+            col[k] *= tex[k] * 1.34;
+        }
         let dist = ((pos.x - cam.x).powi(2) + (pos.y - cam.y).powi(2) + (pos.z - cam.z).powi(2)).sqrt();
         let mut f = ((dist - fog0) / (fog1 - fog0)).clamp(0.0, 1.0);
         f = f * f * (3.0 - 2.0 * f);
@@ -184,69 +452,31 @@ fn main() {
         }
         [col[0], col[1], col[2], c[3]]
     };
-    let draw_mesh = |cv: &mut Canvas, verts: &[aetheria::mesh::WorldVertex], depth: bool| {
-        for t in verts.chunks_exact(3) {
-            let mut pts = [(0.0f32, 0.0f32, 0.0f32, [0.0f32; 4]); 3];
-            let mut ok = true;
-            for k in 0..3 {
-                let v = t[k];
-                match project(V3::new(v.pos[0], v.pos[1], v.pos[2])) {
-                    Some((x, y, z)) => {
-                        pts[k] = (x, y, z, shade(V3::new(v.pos[0], v.pos[1], v.pos[2]), V3::new(v.norm[0], v.norm[1], v.norm[2]), v.color));
-                    }
-                    None => {
-                        ok = false;
-                    }
-                }
-            }
-            if ok {
-                cv.fill_tri(pts, depth);
-            }
+    let make = |t: &[aetheria::mesh::WorldVertex]| -> Option<[WorldV; 3]> {
+        let mut out = [WorldV { x: 0.0, y: 0.0, z: 0.0, col: [0.0; 4], pos: [0.0; 3], norm: [0.0; 3], mat: 0.0, uv: [0.0; 2] }; 3];
+        for k in 0..3 {
+            let v = &t[k];
+            let (x, y, z) = project(V3::new(v.pos[0], v.pos[1], v.pos[2]))?;
+            out[k] = WorldV { x, y, z, col: v.color, pos: v.pos, norm: v.norm, mat: v.mat, uv: v.uv };
         }
+        Some(out)
     };
-    let draw_mesh_alpha = |cv: &mut Canvas, verts: &[aetheria::mesh::WorldVertex]| {
-        for t in verts.chunks_exact(3) {
-            let mut pts = [(0.0f32, 0.0f32, 0.0f32, [0.0f32; 4]); 3];
-            let mut ok = true;
-            for k in 0..3 {
-                let v = t[k];
-                match project(V3::new(v.pos[0], v.pos[1], v.pos[2])) {
-                    Some((x, y, z)) => {
-                        pts[k] = (x, y, z, shade(V3::new(v.pos[0], v.pos[1], v.pos[2]), V3::new(v.norm[0], v.norm[1], v.norm[2]), v.color));
-                    }
-                    None => {
-                        ok = false;
-                    }
-                }
-            }
-            if ok {
-                // depth-tested but no depth write, like the GL blend pass
-                let old = cv.zbuf.clone();
-                cv.fill_tri(pts, true);
-                cv.zbuf = old;
-            }
+    for t in opaque.chunks_exact(3) {
+        if let Some(p) = make(t) {
+            cv.fill_tri_px(&p, true, false, &shade);
         }
-    };
-    // Additive pass: raw colour (no lighting or fog), depth-tested without depth write.
-    let draw_mesh_add = |cv: &mut Canvas, verts: &[aetheria::mesh::WorldVertex]| {
-        for t in verts.chunks_exact(3) {
-            let mut pts = [(0.0f32, 0.0f32, 0.0f32, [0.0f32; 4]); 3];
-            let mut ok = true;
-            for k in 0..3 {
-                let v = t[k];
-                match project(V3::new(v.pos[0], v.pos[1], v.pos[2])) {
-                    Some((x, y, z)) => pts[k] = (x, y, z, v.color),
-                    None => ok = false,
-                }
-            }
-            if ok {
-                cv.fill_tri_mode(pts, true, true);
-            }
+    }
+    for t in alpha.chunks_exact(3) {
+        if let Some(p) = make(t) {
+            cv.fill_tri_px(&p, true, false, &shade);
         }
-    };
-    draw_mesh(&mut cv, &opaque, true);
-    draw_mesh_alpha(&mut cv, &alpha);
-    draw_mesh_add(&mut cv, &glow);
+    }
+    for t in glow.chunks_exact(3) {
+        if let Some(p) = make(t) {
+            cv.fill_tri_px(&p, true, true, &shade);
+        }
+    }
+    let _ = (sky_len, alpha.len());
 
     // HUD over the world
     let mut hud = UiBatch::new();

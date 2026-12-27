@@ -64,6 +64,7 @@ extern "C" {
     fn glUniform4f(loc: i32, a: f32, b: f32, c: f32, d: f32);
     fn glUniform3f(loc: i32, a: f32, b: f32, c: f32);
     fn glUniform2f(loc: i32, a: f32, b: f32);
+    fn glUniform1f(loc: i32, v: f32);
     fn glGetAttribLocation(program: u32, name: *const c_char) -> i32;
     fn glVertexAttribPointer(index: u32, size: i32, ty: u32, normalized: u8, stride: i32, ptr: *const c_void);
     fn glEnableVertexAttribArray(index: u32);
@@ -80,36 +81,58 @@ const WORLD_VS: &str = r#"#version 100
 attribute vec3 a_pos;
 attribute vec3 a_norm;
 attribute vec4 a_color;
+attribute float a_mat;
+attribute vec2 a_uv;
 uniform mat4 u_mvp;
 uniform vec3 u_cam_pos;
 varying vec3 v_norm;
 varying vec4 v_color;
 varying float v_dist;
 varying vec3 v_rel;
+varying float v_mat;
+varying vec2 v_uv;
+varying vec2 v_attr_uv;
+varying vec3 v_wpos;
 void main() {
     gl_Position = u_mvp * vec4(a_pos, 1.0);
     v_norm = a_norm;
     v_color = a_color;
     v_rel = a_pos - u_cam_pos;
     v_dist = length(v_rel);
+    v_wpos = a_pos;
+    v_mat = a_mat;
+    v_attr_uv = a_uv;
+    // World-projected UVs like the HTML geometry builder (0.3 tiles per metre).
+    vec3 an = abs(a_norm);
+    v_uv = (an.y >= an.x && an.y >= an.z) ? a_pos.xz * 0.30 : (an.x >= an.z ? a_pos.zy * 0.30 : a_pos.xy * 0.30);
 }
 "#;
 
 const WORLD_FS: &str = r#"#version 100
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 varying vec3 v_norm;
 varying vec4 v_color;
 varying float v_dist;
 varying vec3 v_rel;
+varying float v_mat;
+varying vec2 v_uv;
+varying vec2 v_attr_uv;
+varying vec3 v_wpos;
 uniform vec3 u_sun_dir;
 uniform vec3 u_sun_color;
 uniform vec3 u_ambient;
 uniform vec3 u_fog_color;
 uniform vec2 u_fog;
+uniform vec3 u_cam_pos;
+uniform float u_time;
 float hash21(vec2 p) {
-    return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
-float grain(vec2 p) {
+float vnoise(vec2 p) {
     vec2 i = floor(p);
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
@@ -119,8 +142,161 @@ float grain(vec2 p) {
     float d = hash21(i + vec2(1.0, 1.0));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
+float fbm(vec2 p) {
+    float a = 0.5;
+    float s = 0.0;
+    float n = 0.0;
+    for (int i = 0; i < 4; i++) {
+        s += a * vnoise(p);
+        n += a;
+        a *= 0.5;
+        p = p * 2.03 + vec2(11.7, 7.3);
+    }
+    return s / n;
+}
+// ---- procedural surface textures (ports of the HTML ground / masonry / shingle / plaster / bark / rock / leaf maps) ----
+vec3 texGround(vec2 uv) {
+    float n = fbm(uv * 8.0);
+    float g = fbm(uv * 64.0);
+    float s = max(fbm(vec2(uv.x * 96.0, uv.y * 12.0)), fbm(vec2(uv.x * 12.0, uv.y * 96.0)));
+    float blade = s > 0.66 ? 0.10 : 0.0;
+    float pb = fbm(uv * 32.0);
+    float peb = pb > 0.72 ? (pb - 0.72) * 1.4 : 0.0;
+    float l = 0.74 + (n - 0.5) * 0.80 + (g - 0.5) * 0.45 + blade * 1.6 + peb * 0.9;
+    return vec3(l, l * (1.01 + blade * 0.08), l * 0.94);
+}
+vec3 texMasonry(vec2 uv) {
+    float rows = 8.0;
+    float row = floor(uv.y * rows);
+    float by = fract(uv.y * rows);
+    float off = mod(row, 2.0) * 0.5;
+    float cx = uv.x * 4.0 + off;
+    float col = floor(cx);
+    float bx = fract(cx);
+    float w = (fbm(uv * 24.0) - 0.5) * 0.06;
+    float ex = min(bx, 1.0 - bx) + w;
+    float ey = min(by, 1.0 - by) * 0.5 + w;
+    float mortar = (ex < 0.035 || ey < 0.035) ? 1.0 : 0.0;
+    float tone = 0.74 + hash21(vec2(mod(col, 4.0), row)) * 0.24;
+    float n = fbm(uv * 32.0);
+    float pit = fbm(uv * 64.0) > 0.7 ? 0.86 : 1.0;
+    float bevel = by < 0.14 ? 1.10 : (by > 0.84 ? 0.84 : (bx < 0.07 ? 1.06 : (bx > 0.93 ? 0.88 : 1.0)));
+    float moss = (fbm(uv * 5.0) > 0.62 && (mortar > 0.5 || by > 0.75)) ? 1.0 : 0.0;
+    float l = mortar > 0.5 ? 0.48 + n * 0.08 : tone * (0.82 + 0.2 * n) * bevel * pit;
+    return vec3(l * mix(1.0, 0.84, moss), l * 0.98, l * mix(0.94, 0.72, moss));
+}
+vec3 texShingle(vec2 uv) {
+    float rows = 10.0;
+    float row = floor(uv.y * rows);
+    float by = fract(uv.y * rows);
+    float cx = uv.x * 8.0 + mod(row, 2.0) * 0.5;
+    float col = floor(cx);
+    float bx = fract(cx);
+    float rnd = by > 0.72 ? pow(abs(bx - 0.5) * 2.0, 2.0) * 0.28 : 0.0;
+    float gap = (bx < 0.05 || by > 0.93 - rnd) ? 1.0 : 0.0;
+    float l = gap > 0.5 ? 0.42 : (0.74 + hash21(vec2(mod(col, 8.0), row)) * 0.24) * (0.80 + by * 0.32) * (0.92 + fbm(uv * 40.0) * 0.16);
+    return vec3(l, l * 0.97, l * 0.94);
+}
+vec3 texPlaster(vec2 uv) {
+    float n = fbm(uv * 6.0);
+    float g = fbm(uv * 80.0);
+    float crack = (1.0 - abs(fbm(uv * 9.0) * 2.0 - 1.0) > 0.965) ? 0.80 : 1.0;
+    float l = (0.88 + (n - 0.5) * 0.55 + (g - 0.5) * 0.30) * crack;
+    return vec3(l, l * 0.985, l * 0.95);
+}
+vec3 texWood(vec2 uv) {
+    float n = fbm(vec2(uv.x * 12.0, uv.y * 3.0));
+    float n2 = fbm(vec2(uv.x * 48.0, uv.y * 6.0));
+    float plank = fract(uv.x * 4.0) < 0.04 ? 0.6 : 1.0;
+    float l = (0.60 + n * 0.45 - (n2 > 0.62 ? 0.18 : 0.0)) * plank;
+    return vec3(l, l * 0.96, l * 0.90);
+}
+vec3 texRock(vec2 uv) {
+    float n = fbm(uv * 6.0);
+    float r = 1.0 - abs(fbm(uv * 10.0) * 2.0 - 1.0);
+    float crack = r > 0.93 ? 0.5 : 1.0;
+    float l = (0.62 + n * 0.42) * crack;
+    return vec3(l, l * 0.98, l * 0.95);
+}
+vec3 texLeaf(vec2 uv) {
+    float n = fbm(uv * 16.0);
+    float g = fbm(uv * 48.0);
+    float l = 0.72 + n * 0.30 + (g - 0.5) * 0.20;
+    return vec3(l, l, l * 0.96);
+}
+float fogAmt() {
+    float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
+    return f * f * (3.0 - 2.0 * f);
+}
 void main() {
-    vec3 col = v_color.rgb;
+    vec4 base = v_color;
+    vec3 col = base.rgb;
+    float alpha = base.a;
+    float mat = v_mat;
+    // ---- unlit materials: additive glows (8) and fogged emissive parts (9) ----
+    if (mat > 7.5 && mat < 9.5) {
+        if (mat < 8.5) {
+            gl_FragColor = vec4(col, alpha);
+            return;
+        }
+        gl_FragColor = vec4(mix(col, u_fog_color, fogAmt() * 0.6), alpha);
+        return;
+    }
+    // ---- water: four wave trains, Fresnel sky reflection, sun glint and sparkles (HTML M.water) ----
+    if (mat > 9.5 && mat < 10.5) {
+        vec2 p = v_wpos.xz;
+        float t = u_time;
+        float a1 = p.x * 0.31 + t * 1.3;
+        float a2 = p.y * 0.27 - t * 1.1;
+        float a3 = (p.x + p.y) * 0.52 + t * 1.9;
+        float a4 = (p.x - p.y * 1.3) * 0.9 - t * 2.4;
+        float dx = cos(a1) * 0.31 + cos(a3) * 0.52 + cos(a4) * 0.9;
+        float dz = cos(a2) * 0.27 + cos(a3) * 0.52 - cos(a4) * 1.17;
+        vec3 n = normalize(vec3(dx * -0.1, 1.0, dz * -0.1));
+        vec3 V = normalize(u_cam_pos - v_wpos);
+        float fres = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 4.0);
+        vec3 H = normalize(u_sun_dir + V);
+        float spec = pow(max(dot(n, H), 0.0), 220.0);
+        vec3 deep = vec3(0.055, 0.228, 0.353);
+        vec3 shallow = vec3(0.227, 0.604, 0.690);
+        vec3 basec = mix(deep, shallow, (sin(a3) * 0.5 + 0.5) * 0.6);
+        vec3 skyRef = mix(u_fog_color, vec3(0.56, 0.71, 0.88), 0.55);
+        col = mix(basec, skyRef, fres * 0.85) + u_sun_color * spec * 2.2;
+        vec2 cell = floor(p * 2.2) + floor(t * 3.0);
+        float sp = step(0.985, fract(sin(dot(cell, vec2(12.9, 78.2))) * 4375.5));
+        col += u_sun_color * sp * 0.30;
+        alpha = clamp(0.74 + fres * 0.24, 0.0, 0.96) * alpha;
+        gl_FragColor = vec4(mix(col, u_fog_color, fogAmt()), alpha);
+        return;
+    }
+    // ---- waterfall: additive streaks flowing down, soft edges (HTML M.waterfall) ----
+    if (mat > 10.5 && mat < 11.5) {
+        vec2 u = v_attr_uv;
+        float streak = fract(u.y * 7.0 - u_time * 1.9 + sin(u.x * 31.0 + u_time * 0.4) * 0.8);
+        float edge = smoothstep(0.0, 0.28, u.x) * smoothstep(0.0, 0.28, 1.0 - u.x);
+        float s = sin(u.x * 46.0 + u_time * 0.4) * 0.5 + 0.6;
+        float fall = smoothstep(0.0, 0.06, u.y) * (1.0 - smoothstep(0.80, 1.0, u.y) * 0.5);
+        vec3 c = vec3(0.75, 0.92, 1.0) * (streak * 0.6 + 0.4) * s * edge * fall;
+        gl_FragColor = vec4(c * base.rgb, edge * 0.85 * alpha);
+        return;
+    }
+    // ---- portal: additive rotating swirl with a bright ring (HTML M.portal) ----
+    if (mat > 11.5) {
+        vec2 p = v_attr_uv * 2.0 - 1.0;
+        float r = length(p);
+        float rot = u_time * 1.2;
+        float cr = cos(rot);
+        float sr = sin(rot);
+        vec2 q = vec2(p.x * cr - p.y * sr, p.x * sr + p.y * cr);
+        float sw = sin(q.x * 7.0 + r * 10.0 - u_time * 3.0) * 0.5 + 0.5;
+        float edge = 1.0 - smoothstep(0.6, 1.0, r);
+        float ring = smoothstep(0.72, 0.82, r) * (1.0 - smoothstep(0.88, 0.98, r));
+        vec3 c = mix(vec3(0.2, 0.5, 1.0), vec3(0.95, 0.5, 1.0), sw) * (edge * 0.9 + ring * 2.0);
+        float al = edge * (sw * 0.5 + 0.5) + ring;
+        gl_FragColor = vec4(c * base.rgb, clamp(al, 0.0, 1.0) * alpha);
+        return;
+    }
+    // ---- lit materials: hemisphere ambient, wrap sun, bounce light and texture ----
     if (dot(v_norm, v_norm) > 0.05) {
         vec3 n = normalize(v_norm);
         float diff = max(dot(n, u_sun_dir), 0.0);
@@ -132,12 +308,27 @@ void main() {
         col = max(col, v_color.rgb * 0.34);
         // fine surface grain so terrain, stone and foliage are not flat colour
         vec2 q = v_rel.xz * 0.55 + vec2(v_rel.y * 0.31, v_rel.y * 0.17);
-        float g = grain(q) * 0.6 + grain(q * 2.7 + 11.0) * 0.4;
-        col *= 0.86 + 0.28 * g;
+        float g = vnoise(q) * 0.6 + vnoise(q * 2.7 + 11.0) * 0.4;
+        col *= 0.92 + 0.16 * g;
     }
-    float f = clamp((v_dist - u_fog.x) / (u_fog.y - u_fog.x), 0.0, 1.0);
-    f = f * f * (3.0 - 2.0 * f);
-    gl_FragColor = vec4(mix(col, u_fog_color, f), v_color.a);
+    vec3 tex = vec3(1.0);
+    if (mat > 0.5 && mat < 1.5) {
+        tex = texGround(v_uv);
+    } else if (mat > 1.5 && mat < 2.5) {
+        tex = texMasonry(v_uv);
+    } else if (mat > 2.5 && mat < 3.5) {
+        tex = texShingle(v_uv);
+    } else if (mat > 3.5 && mat < 4.5) {
+        tex = texPlaster(v_uv);
+    } else if (mat > 4.5 && mat < 5.5) {
+        tex = texWood(v_uv);
+    } else if (mat > 5.5 && mat < 6.5) {
+        tex = texRock(v_uv);
+    } else if (mat > 6.5 && mat < 7.5) {
+        tex = texLeaf(v_uv);
+    }
+    col *= tex * 1.34;
+    gl_FragColor = vec4(mix(col, u_fog_color, fogAmt()), alpha);
 }
 "#;
 
@@ -213,6 +404,8 @@ pub struct Renderer {
     a_w_pos: i32,
     a_w_norm: i32,
     a_w_color: i32,
+    a_w_mat: i32,
+    a_w_uv: i32,
     a_u_pos: i32,
     a_u_color: i32,
     u_mvp: i32,
@@ -222,6 +415,7 @@ pub struct Renderer {
     u_fog_color: i32,
     u_fog: i32,
     u_cam_pos: i32,
+    u_time: i32,
     u_screen: i32,
     dyn_vbo: u32,
     ui_vbo: u32,
@@ -256,6 +450,8 @@ impl Renderer {
                 a_w_pos: glGetAttribLocation(world_prog, cstr("a_pos\0")),
                 a_w_norm: glGetAttribLocation(world_prog, cstr("a_norm\0")),
                 a_w_color: glGetAttribLocation(world_prog, cstr("a_color\0")),
+                a_w_mat: glGetAttribLocation(world_prog, cstr("a_mat\0")),
+                a_w_uv: glGetAttribLocation(world_prog, cstr("a_uv\0")),
                 a_u_pos: glGetAttribLocation(ui_prog, cstr("a_pos\0")),
                 a_u_color: glGetAttribLocation(ui_prog, cstr("a_color\0")),
                 u_mvp: glGetUniformLocation(world_prog, cstr("u_mvp\0")),
@@ -265,6 +461,7 @@ impl Renderer {
                 u_fog_color: glGetUniformLocation(world_prog, cstr("u_fog_color\0")),
                 u_fog: glGetUniformLocation(world_prog, cstr("u_fog\0")),
                 u_cam_pos: glGetUniformLocation(world_prog, cstr("u_cam_pos\0")),
+                u_time: glGetUniformLocation(world_prog, cstr("u_time\0")),
                 u_screen: glGetUniformLocation(ui_prog, cstr("u_screen\0")),
                 dyn_vbo,
                 ui_vbo,
@@ -365,6 +562,14 @@ impl Renderer {
                 glEnableVertexAttribArray(self.a_w_color as u32);
                 glVertexAttribPointer(self.a_w_color as u32, 4, GL_FLOAT, GL_FALSE, stride, 24 as *const c_void);
             }
+            if self.a_w_mat >= 0 {
+                glEnableVertexAttribArray(self.a_w_mat as u32);
+                glVertexAttribPointer(self.a_w_mat as u32, 1, GL_FLOAT, GL_FALSE, stride, 40 as *const c_void);
+            }
+            if self.a_w_uv >= 0 {
+                glEnableVertexAttribArray(self.a_w_uv as u32);
+                glVertexAttribPointer(self.a_w_uv as u32, 2, GL_FLOAT, GL_FALSE, stride, 44 as *const c_void);
+            }
         }
     }
 
@@ -419,6 +624,7 @@ impl Renderer {
             let fm = g.fog_mul();
             glUniform2f(self.u_fog, 150.0 * fm, 460.0 * fm);
             glUniform3f(self.u_cam_pos, g.cam_pos.x, g.cam_pos.y, g.cam_pos.z);
+            glUniform1f(self.u_time, g.time);
             glEnable(GL_DEPTH_TEST);
             glDepthFunc(GL_LEQUAL);
             glDepthMask(1);
@@ -683,37 +889,50 @@ fn add_ground_ring(out: &mut Vec<WorldVertex>, c: V3, radius: f32, thick: f32, c
     }
 }
 
-fn add_water(out: &mut Vec<WorldVertex>, center: V3, time: f32, sun_dir: V3) {
-    let n = 8;
-    let size = 1800.0;
+/// Water surface: a live wave grid tagged with MAT_WATER. Colour, Fresnel reflection, sun glint
+/// and sparkles are computed in the fragment shader (HTML M.water).
+fn add_water(out: &mut Vec<WorldVertex>, center: V3, time: f32, _sun_dir: V3) {
+    let n = 10;
+    let size = 2000.0;
     let cell = size / n as f32;
     let x0 = center.x - size * 0.5;
     let z0 = center.z - size * 0.5;
+    let nrm = V3::UP;
     for j in 0..n {
         for i in 0..n {
             let wx = x0 + i as f32 * cell;
             let wz = z0 + j as f32 * cell;
-            let phase = time * 1.6 + wx * 0.07 + wz * 0.09;
-            let y = (phase.sin() * 0.18 + (wx * 0.03 + wz * 0.05 + time * 0.9).sin() * 0.12).max(-0.4);
-            // approximate normal from wave height gradient for a specular highlight
-            let hy_px = (time * 1.6 + (wx + cell) * 0.07 + wz * 0.09).sin() * 0.18
-                + ((wx + cell) * 0.03 + wz * 0.05 + time * 0.9).sin() * 0.12;
-            let hy_pz = (time * 1.6 + wx * 0.07 + (wz + cell) * 0.09).sin() * 0.18
-                + (wx * 0.03 + (wz + cell) * 0.05 + time * 0.9).sin() * 0.12;
-            let n = V3::new(-(hy_px - y) / cell, 1.0, -(hy_pz - y) / cell).norm();
-            let spec = (n.dot(sun_dir)).max(0.0).powf(40.0) * 0.6;
-            let c = if (i + j) % 2 == 0 {
-                [0.06 + spec, 0.28 + spec, 0.52 + spec, 0.84]
-            } else {
-                [0.07 + spec, 0.31 + spec, 0.56 + spec, 0.84]
+            let wave = |x: f32, z: f32| -> f32 {
+                ((time * 1.6 + x * 0.07 + z * 0.09).sin() * 0.20 + (x * 0.03 + z * 0.05 + time * 0.9).sin() * 0.14).max(-0.45)
             };
-            let a = V3::new(wx, y, wz);
-            let b = V3::new(wx + cell, y, wz);
-            let d = V3::new(wx + cell, y, wz + cell);
-            let e = V3::new(wx, y, wz + cell);
-            add_quad_flat(out, a, b, d, e, c, V3::UP);
+            let a = V3::new(wx, wave(wx, wz), wz);
+            let b = V3::new(wx + cell, wave(wx + cell, wz), wz);
+            let d = V3::new(wx + cell, wave(wx + cell, wz + cell), wz + cell);
+            let e = V3::new(wx, wave(wx, wz + cell), wz + cell);
+            let col = [1.0, 1.0, 1.0, 1.0];
+            for p in [a, b, d, a, d, e] {
+                out.push(WorldVertex::with_mat(p, nrm, col, crate::mesh::MAT_WATER));
+            }
         }
     }
+}
+
+/// Camera-facing portal disc (MAT_PORTAL): UV 0..1 across the disc, swirl in the fragment shader.
+fn add_portal_quad(out: &mut Vec<WorldVertex>, c: V3, right: V3, up: V3, size: f32, col: [f32; 4]) {
+    let r = right * size;
+    let u = up * size;
+    let n = V3::ZERO;
+    let p0 = c - r - u;
+    let p1 = c + r - u;
+    let p2 = c + r + u;
+    let p3 = c - r + u;
+    let m = crate::mesh::MAT_PORTAL;
+    out.push(WorldVertex::special(p0, n, col, m, 0.0, 0.0));
+    out.push(WorldVertex::special(p1, n, col, m, 1.0, 0.0));
+    out.push(WorldVertex::special(p2, n, col, m, 1.0, 1.0));
+    out.push(WorldVertex::special(p0, n, col, m, 0.0, 0.0));
+    out.push(WorldVertex::special(p2, n, col, m, 1.0, 1.0));
+    out.push(WorldVertex::special(p3, n, col, m, 0.0, 1.0));
 }
 
 fn limb(mb: &mut MeshBuilder, base: V3, r: V3, u: V3, f: V3, side_x: f32, joint_y: f32, angle: f32, half_w: f32, half_len: f32, half_d: f32, col: [f32; 4]) -> (V3, V3) {
@@ -1625,6 +1844,23 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
             let col = [warm[0], warm[1], warm[2], (0.30 + 0.5 * tw) * (0.55 + 0.25 * (i % 3) as f32)];
             add_glow(glow, V3::new(px, py, pz), cam_r, cam_u, 0.16 + 0.09 * (i % 3) as f32, col);
         }
+    }
+
+    // Sky-isle waterfalls (additive ribbons) and ruin portals (additive swirl discs).
+    world::add_waterfalls(glow, cam_r, focus.x, focus.z, 2);
+    for s in world::sites_near(focus.x, focus.z, 230.0) {
+        if !matches!(s.kind, world::Kind::Ruins) {
+            continue;
+        }
+        let d = (s.pad_x - focus.x).hypot(s.pad_z - focus.z);
+        if d > 225.0 {
+            continue;
+        }
+        let (gx, gz) = world::rot_local(&s, 0.0, 6.5);
+        let gy = world::height_at(gx, gz) + 2.85;
+        let c = V3::new(gx, gy, gz);
+        add_portal_quad(glow, c, cam_r, cam_u, 1.8, [1.0, 1.0, 1.0, 1.0]);
+        add_glow(glow, c, cam_r, cam_u, 3.2, [0.42, 0.52, 1.0, 0.16]);
     }
 
     let p = &g.player;
