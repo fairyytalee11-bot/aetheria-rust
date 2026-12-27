@@ -529,7 +529,8 @@ fn wildlife_species_registry_spawn_and_combat() {
     }
     g.pointer_up(1);
     assert_eq!(g.player.kills, k0 + 1, "attack did not kill the hare");
-    assert!(!g.mobs[0].alive, "hare should be dead");
+    // A killed mob is removed from the list after its death timer, so accept an empty list too.
+    assert!(g.mobs.is_empty() || !g.mobs[0].alive, "hare should be dead");
     assert!(g.player.xp > xp0 || g.player.lvl > lvl0, "mob kill gave no experience");
 
     // Aggro: a Gray Wolf chases and bites the player.
