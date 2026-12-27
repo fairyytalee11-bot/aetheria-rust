@@ -1,6 +1,6 @@
 //! CPU preview of a 3D gameplay frame (world + sky + HUD). Desktop check only.
 
-use aetheria::game::{Attack, EKind, Enemy, Game};
+use aetheria::game::{Attack, Boom, EKind, Enemy, Game, MagicFx};
 use aetheria::math::{Mat4, V2, V3};
 use aetheria::ui::{self, UiBatch};
 use std::io::Write;
@@ -309,6 +309,20 @@ fn main() {
         g.cam_yaw = yaw;
         g.cam_pitch = pitch;
         g.update(0.016);
+        // "terra" mode: craters, surface marks, a charge sigil, a pending blast and magic fx.
+        if mode0 == "terra" {
+            let f = aetheria::world::floor_at(px + 4.0, pz - 3.0);
+            aetheria::world::add_deform(px + 4.0, pz - 3.0, 4.0, -2.4, "fire");
+            aetheria::world::add_deform(px - 4.5, pz + 3.2, 3.4, -1.8, "frost");
+            aetheria::world::add_deform(px + 8.0, pz + 2.0, 3.0, 1.6, "earth");
+            let f2 = aetheria::world::floor_at(px - 4.5, pz + 3.2);
+            g.magic_fx.push(MagicFx { kind: 0, pos: V3::new(px + 4.0, f + 0.1, pz - 3.0), t: 0.25, life: 0.6, color: [1.0, 0.45, 0.2, 1.0], m: 0.8 });
+            g.magic_fx.push(MagicFx { kind: 1, pos: V3::new(px - 4.5, f2 + 0.05, pz + 3.2), t: 0.3, life: 1.6, color: [0.35, 0.18, 0.62, 1.0], m: 1.8 });
+            let fb = aetheria::world::floor_at(px + 1.0, pz + 6.0);
+            g.booms.push(Boom { pos: V3::new(px + 1.0, fb, pz + 6.0), t: 0.6, radius: 4.0, dmg: 0.0, knock: 0.0, slow: 0.0, color: [1.0, 0.45, 0.2, 1.0], big: 1.0 });
+            g.charge = Some((1usize, 1usize, 0.8));
+            g.update(0.016);
+        }
         // Optional "fx" argument: start a sword swing so the trail, burst and ring show in the frame.
         if args.get(7).map(|s| s.as_str()) == Some("fx") {
             let hit = ui::game_buttons(g.w, g.h, 2).into_iter().find(|h| h.btn == ui::Btn::Attack).unwrap();

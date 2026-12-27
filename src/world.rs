@@ -26,9 +26,44 @@ pub fn grass_density() -> f32 {
     f32::from_bits(GRASS_BITS.load(Ordering::Relaxed))
 }
 
-/// Terrain deformations (craters) created by skills: (x, z, radius, depth).
-static DEFORMS: std::sync::Mutex<Vec<(f32, f32, f32, f32)>> =
-    std::sync::Mutex::new(Vec::new());
+/// One terrain deformation (HTML `DEF` entry). Negative `h` is a crater, positive `h` a mound.
+#[derive(Clone, Debug)]
+pub struct Deform {
+    pub x: f32,
+    pub z: f32,
+    pub r: f32,
+    pub h: f32,
+    /// Surface mark: "fire", "earth", "frost", "storm", "doom" or "ether".
+    pub t: &'static str,
+    /// Island seed; 0 for the world terrain.
+    pub s: i32,
+}
+
+/// Terrain deformations (craters and mounds) created by skills.
+static DEFORMS: std::sync::Mutex<Vec<Deform>> = std::sync::Mutex::new(Vec::new());
+/// Count of live deformations, so height lookups skip the lock when the land is untouched.
+static DEF_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Bumped on every change so the renderer can rebuild the touched chunks.
+static DEFORM_VER: AtomicU32 = AtomicU32::new(0);
+const DEFMAX: usize = 140;
+
+/// Surface mark colors from the HTML `MARKC` table.
+fn mark_color(mark: &str) -> [f32; 3] {
+    match mark {
+        "ether" => [0.22, 0.80, 0.72],
+        "doom" => [0.08, 0.04, 0.12],
+        "fire" => [0.07, 0.05, 0.04],
+        "earth" => [0.46, 0.33, 0.20],
+        "frost" => [0.72, 0.90, 1.00],
+        "storm" => [0.18, 0.14, 0.30],
+        _ => [0.40, 0.30, 0.18],
+    }
+}
+
+/// Version of the deformation list. Changes when a skill shapes the ground.
+pub fn deform_ver() -> u32 {
+    DEFORM_VER.load(Ordering::Relaxed)
+}
 
 /// HTML flying-island density: low, medium or high spawn chance.
 pub fn set_isles(threshold: f32) {
@@ -50,25 +85,107 @@ pub fn current_seed() -> i32 {
 }
 
 /// Replace the deformation list (used when loading a save).
-pub fn set_deforms(defs: Vec<(f32, f32, f32, f32)>) {
+pub fn set_deforms(defs: Vec<Deform>) {
     if let Ok(mut g) = DEFORMS.lock() {
         *g = defs;
+        while g.len() > DEFMAX {
+            g.remove(0);
+        }
+        DEF_COUNT.store(g.len(), Ordering::Relaxed);
     }
+    DEFORM_VER.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Snapshot of the current deformations for saving.
-pub fn get_deforms() -> Vec<(f32, f32, f32, f32)> {
+pub fn get_deforms() -> Vec<Deform> {
     DEFORMS.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
-/// Add a crater. Keeps the list small.
-pub fn add_deform(x: f32, z: f32, radius: f32, depth: f32) {
+/// Add a crater (`height` < 0) or a mound (`height` > 0). Keeps the list small, like HTML DEFMAX.
+pub fn add_deform(x: f32, z: f32, radius: f32, height: f32, mark: &'static str) {
+    if !(x.is_finite() && z.is_finite() && radius > 0.0 && height.is_finite()) {
+        return;
+    }
     if let Ok(mut g) = DEFORMS.lock() {
-        g.push((x, z, radius, depth));
-        if g.len() > 64 {
+        g.push(Deform { x, z, r: radius, h: height, t: mark, s: 0 });
+        while g.len() > DEFMAX {
             g.remove(0);
         }
+        DEF_COUNT.store(g.len(), Ordering::Relaxed);
     }
+    DEFORM_VER.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Height offset from all deformations at (x, z). Port of the HTML `deformAt`:
+/// craters sink with a noise-driven bowl and a raised rim; mounds bulge softly.
+pub fn deform_at(x: f32, z: f32) -> f32 {
+    if DEF_COUNT.load(Ordering::Relaxed) == 0 {
+        return 0.0;
+    }
+    let Ok(defs) = DEFORMS.lock() else { return 0.0 };
+    let mut h = 0.0f32;
+    for d in defs.iter() {
+        if d.s != 0 {
+            continue;
+        }
+        let dx = x - d.x;
+        let dz = z - d.z;
+        let q = (dx * dx + dz * dz).sqrt() / d.r;
+        if q >= 1.4 {
+            continue;
+        }
+        if d.h < 0.0 {
+            if q < 1.0 {
+                h += d.h * (1.0f32).min((1.0 - q * q) * 1.35) * (0.8 + 0.4 * vnoise(x * 0.22, z * 0.22, 31));
+            }
+            let rm = 1.0 - (q - 1.0).abs() / 0.4;
+            if rm > 0.0 {
+                h -= d.h * 0.3 * rm * rm * (0.7 + 0.6 * vnoise(x * 0.4, z * 0.4, 77));
+            }
+        } else if q < 1.0 {
+            let k = 1.0 - q * q;
+            h += d.h * k * k * (0.75 + 0.5 * vnoise(x * 0.35, z * 0.35, 78));
+        }
+    }
+    h.clamp(-16.0, 18.0)
+}
+
+/// Strongest surface mark at (x, z): (element, weight 0..1) or None. Port of HTML `deformMark`.
+pub fn deform_mark(x: f32, z: f32) -> Option<(&'static str, f32)> {
+    if DEF_COUNT.load(Ordering::Relaxed) == 0 {
+        return None;
+    }
+    let Ok(defs) = DEFORMS.lock() else { return None };
+    let mut best: Option<&'static str> = None;
+    let mut bw = 0.0f32;
+    for d in defs.iter() {
+        if d.s != 0 {
+            continue;
+        }
+        let w = 1.0 - (x - d.x).hypot(z - d.z) / (d.r * 1.25);
+        if w > bw {
+            bw = w;
+            best = Some(d.t);
+        }
+    }
+    best.map(|t| (t, (bw * 2.2).clamp(0.0, 1.0)))
+}
+
+/// True when a deformation touches the 64 m chunk at (cx, cz).
+pub fn chunk_deformed(cx: i32, cz: i32) -> bool {
+    let Ok(defs) = DEFORMS.lock() else { return false };
+    let x0 = cx as f32 * CHUNK;
+    let z0 = cz as f32 * CHUNK;
+    for d in defs.iter() {
+        if d.s != 0 {
+            continue;
+        }
+        let r = d.r * 1.4;
+        if d.x + r > x0 && d.x - r < x0 + CHUNK && d.z + r > z0 && d.z - r < z0 + CHUNK {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn world_r() -> f32 {
@@ -486,18 +603,14 @@ fn apply_site(s: &Site, mut h: f32, x: f32, z: f32) -> f32 {
 /// Terrain height including flattened settlement ground.
 pub fn height_at(x: f32, z: f32) -> f32 {
     let mut h = base_h(x, z);
-    if let Ok(defs) = DEFORMS.lock() {
-        for (dx, dz, r, depth) in defs.iter() {
-            let d = ((x - dx).powi(2) + (z - dz).powi(2)).sqrt();
-            if d < *r {
-                let w = 1.0 - d / *r;
-                h -= *depth * w * w;
-            }
-        }
-    }
     let reg = region_at(x, z);
     for s in reg.iter() {
         h = apply_site(s, h, x, z);
+    }
+    // Skills shape the ground on top of the generated height, including inside settlements
+    // (HTML `heightAt`: sites first, then `deformAt`).
+    if DEF_COUNT.load(Ordering::Relaxed) != 0 {
+        h += deform_at(x, z);
     }
     h
 }
@@ -659,10 +772,17 @@ pub fn terrain_color(biome: Biome, x: f32, z: f32, h: f32, slope: f32) -> [f32; 
         }
     };
     let dark = clamp(1.0 - slope * 0.24, 0.74, 1.0) * n;
+    let mut c = [clamp(c[0] * dark, 0.0, 1.0), clamp(c[1] * dark, 0.0, 1.0), clamp(c[2] * dark, 0.0, 1.0)];
+    // Scorch, frost, ash and doom marks left by skills (HTML `deformMark`).
+    if let Some((mark, w)) = deform_mark(x, z) {
+        let mc = mark_color(mark);
+        let k = (w * (0.75 + (n - 0.85) * 0.25)).clamp(0.0, 1.0);
+        for i in 0..3 {
+            c[i] = lerp(c[i], mc[i], k);
+        }
+    }
     rgba(
-        ((clamp(c[0] * dark, 0.0, 1.0) * 255.0) as u32) << 16
-            | ((clamp(c[1] * dark, 0.0, 1.0) * 255.0) as u32) << 8
-            | (clamp(c[2] * dark, 0.0, 1.0) * 255.0) as u32,
+        ((c[0] * 255.0) as u32) << 16 | ((c[1] * 255.0) as u32) << 8 | (c[2] * 255.0) as u32,
         1.0,
     )
 }
@@ -1287,6 +1407,10 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
             let wx = x0 + (i as f32 + 0.12 + 0.76 * h1) * sstep;
             let wz = z0 + (j as f32 + 0.12 + 0.76 * h2) * sstep;
             if site_clear_at(wx, wz, 0.0) {
+                continue;
+            }
+            // Skills clear trees, rocks, flowers and grass inside the blast mark.
+            if deform_mark(wx, wz).is_some() {
                 continue;
             }
             let h = height_at(wx, wz);

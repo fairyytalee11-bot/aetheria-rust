@@ -347,6 +347,30 @@ pub struct Enemy {
     pub wander_move: bool,
 }
 
+/// World-space magic visual (HTML MAGIC.fx): 0 = aura burst, 1 = Doom black hole.
+#[derive(Clone, Debug)]
+pub struct MagicFx {
+    pub kind: u8,
+    pub pos: V3,
+    pub t: f32,
+    pub life: f32,
+    pub color: [f32; 4],
+    pub m: f32,
+}
+
+/// Pick the terrain mark and blast sound element from a boom color.
+pub fn boom_mark(c: [f32; 4]) -> &'static str {
+    if c[0] > 0.85 && c[1] < 0.55 {
+        "fire"
+    } else if c[2] > 0.90 && c[1] > 0.70 && c[0] < 0.60 {
+        "frost"
+    } else if c[2] > 0.85 && c[0] > 0.60 && c[1] < 0.70 {
+        "storm"
+    } else {
+        "earth"
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Boom {
     pub pos: V3,
@@ -501,8 +525,8 @@ pub struct SaveData {
     pub safe_x: f32,
     /// HTML `safe`: respawn point Z (NAN means use the world spawn).
     pub safe_z: f32,
-    /// HTML `def`: terrain deformations (craters) as (x, z, radius, depth).
-    pub def: Vec<(f32, f32, f32, f32)>,
+    /// HTML `def`: terrain deformations (craters and mounds).
+    pub def: Vec<world::Deform>,
     /// HTML `skx`: skill cooldowns.
     pub sk_cd: [f32; SKILL_SLOTS],
     /// Deep graphics tuning values, see `GFX_ROWS`. Stored as the extra `tune` key.
@@ -593,6 +617,8 @@ pub struct Game {
     pub charge: Option<(usize, usize, f32)>,
     /// Delayed skill explosions (meteors, supers, skyfall).
     pub booms: Vec<Boom>,
+    /// Skill visuals that live in the world (auras, Doom holes).
+    pub magic_fx: Vec<MagicFx>,
     pub cam_yaw: f32,
     pub cam_pitch: f32,
     pub cam_pos: V3,
@@ -700,6 +726,7 @@ impl Game {
             attack_hold: false,
             charge: None,
             booms: Vec::new(),
+            magic_fx: Vec::new(),
             cam_yaw: 0.0,
             cam_pitch: 0.27,
             cam_pos: V3::new(30.0, 50.0, 40.0),
@@ -798,6 +825,7 @@ impl Game {
         self.attack_hold = false;
         self.charge = None;
         self.booms.clear();
+        self.magic_fx.clear();
         self.mini_timer = 0.0;
     }
 
@@ -908,11 +936,12 @@ impl Game {
         };
         let defs = world::get_deforms();
         let mut def_json = String::from("[");
-        for (i, (x, z, r, d)) in defs.iter().enumerate() {
+        for (i, d) in defs.iter().enumerate() {
             if i > 0 {
                 def_json.push(',');
             }
-            def_json.push_str(&format!("[{:.2},{:.2},{:.2},{:.2}]", x, z, r, d));
+            // HTML `def` entry shape: {x, z, r, h, t, s}.
+            def_json.push_str(&format!("{{{{\"x\":{:.2},\"z\":{:.2},\"r\":{:.2},\"h\":{:.2},\"t\":\"{}\",\"s\":{}}}}}", d.x, d.z, d.r, d.h, d.t, d.s));
         }
         def_json.push(']');
         let mut skx_json = String::from("{");
@@ -2083,7 +2112,6 @@ impl Game {
         self.player.sk_cd_max[slot] = s.cd;
         self.player.skill_cd = s.cd;
         self.player.skill_cd_max = s.cd;
-        if self.sound_on { crate::audio::play(crate::audio::Sound::Shoot); }
         self.fire_skill(el, si, 0);
     }
 
@@ -2098,6 +2126,18 @@ impl Game {
         let col = [e.color[0], e.color[1], e.color[2], 1.0];
         self.player.attack = None;
         let pp = self.player.pos;
+        if self.sound_on {
+            crate::audio::play(crate::audio::Sound::skill(s.id));
+        }
+        // Aura burst around the caster (HTML MAGIC.fx kind 'aura').
+        self.magic_fx.push(MagicFx {
+            kind: 0,
+            pos: V3::new(pp.x, world::floor_at(pp.x, pp.z) + 0.10, pp.z),
+            t: 0.0,
+            life: if s.super_skill { 1.6 } else { 0.6 },
+            color: col,
+            m: if s.super_skill { 1.8 } else { 0.8 },
+        });
         let fx = self.player.yaw.sin();
         let fz = self.player.yaw.cos();
         let ahead = |d: f32| V2::new(pp.x + fx * d, pp.z + fz * d);
@@ -2112,7 +2152,15 @@ impl Game {
             // Doom: a black hole devours everything near the aim point.
             let c = ahead(8.0 + 4.0 * lv);
             let gy = world::floor_at(c.x, c.y);
-            world::add_deform(c.x, c.y, s.radius + lv * 2.0, 4.0 + lv * 1.5);
+            world::add_deform(c.x, c.y, s.radius + lv * 2.0, -(4.0 + lv * 1.5), "doom");
+            self.magic_fx.push(MagicFx {
+                kind: 1,
+                pos: V3::new(c.x, gy, c.y),
+                t: 0.0,
+                life: 1.6,
+                color: [0.35, 0.18, 0.62, 1.0],
+                m: 1.6 + lv * 0.5,
+            });
             // Pull and damage enemies/mobs toward the hole.
             let r = s.radius + lv * 2.0;
             for e in self.enemies.iter_mut() {
@@ -2150,7 +2198,6 @@ impl Game {
             self.flash(e.color, 0.25, 0.4);
             self.shake = self.shake.max(0.6 + lv * 0.15);
             self.impact_frame(V3::new(c.x, gy + 1.0, c.y), 2.0, col);
-            if self.sound_on { crate::audio::play(crate::audio::Sound::Shoot); }
             return;
         }
         let target = self.nearest_xz(V2::new(pp.x, pp.z), 20.0);
@@ -2302,8 +2349,13 @@ impl Game {
     }
 
     fn explode(&mut self, b: Boom) {
-        let depth = (b.radius * 0.18).clamp(0.6, 3.0);
-        world::add_deform(b.pos.x, b.pos.z, b.radius * 1.35, depth);
+        // Skills reshape the ground: a noise-cut crater with a raised rim and an element mark.
+        let mark = boom_mark(b.color);
+        let depth = (0.9 + b.radius * 0.42).clamp(1.2, 7.0);
+        world::add_deform(b.pos.x, b.pos.z, b.radius * 1.15, -depth, mark);
+        if self.sound_on {
+            crate::audio::play(crate::audio::Sound::blast(mark));
+        }
         let mut hits: Vec<(usize, V2)> = Vec::new();
         for (i, e) in self.enemies.iter().enumerate() {
             if !e.alive {
@@ -3501,6 +3553,10 @@ impl Game {
             r.radius = lerp(r.max_radius * 0.15, r.max_radius, smoothstep(0.0, 1.0, u));
         }
         self.rings.retain(|r| r.life > 0.0);
+        for fx in self.magic_fx.iter_mut() {
+            fx.t += dt;
+        }
+        self.magic_fx.retain(|fx| fx.t < fx.life);
         self.update_trails(dt);
         for f in self.floaters.iter_mut() {
             f.pos.y += dt * 1.25;
@@ -4057,17 +4113,36 @@ fn parse_save_json(raw: &str) -> Option<SaveData> {
     }
     if let Some(JVal::Arr(arr)) = v.get("def") {
         for item in arr {
-            if let JVal::Arr(a) = item {
+            // Accept the older tuple [x, z, r, depth] and the HTML object {x, z, r, h, t, s}.
+            let (x, z, r, d, mark) = if let JVal::Arr(a) = item {
                 if a.len() >= 4 {
-                    if let (Some(x), Some(z), Some(r), Some(d)) = (
-                        a[0].num(),
-                        a[1].num(),
-                        a[2].num(),
-                        a[3].num(),
-                    ) {
-                        s.def.push((x as f32, z as f32, r as f32, d as f32));
+                    match (a[0].num(), a[1].num(), a[2].num(), a[3].num()) {
+                        (Some(x), Some(z), Some(r), Some(d)) => (x as f32, z as f32, r as f32, -(d as f32), "earth"),
+                        _ => continue,
                     }
+                } else {
+                    continue;
                 }
+            } else {
+                let nums = (
+                    item.get("x").and_then(JVal::num),
+                    item.get("z").and_then(JVal::num),
+                    item.get("r").and_then(JVal::num),
+                    item.get("h").and_then(JVal::num),
+                );
+                let (Some(x), Some(z), Some(r), Some(h)) = nums else { continue };
+                let mark = match item.get("t").and_then(JVal::str) {
+                    Some("fire") => "fire",
+                    Some("frost") => "frost",
+                    Some("storm") => "storm",
+                    Some("doom") => "doom",
+                    Some("ether") => "ether",
+                    _ => "earth",
+                };
+                (x as f32, z as f32, r as f32, h as f32, mark)
+            };
+            if x.is_finite() && z.is_finite() && r > 0.0 && d.is_finite() {
+                s.def.push(world::Deform { x, z, r, h: d, t: mark, s: 0 });
             }
         }
     }

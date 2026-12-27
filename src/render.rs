@@ -463,6 +463,8 @@ pub struct Renderer {
     last_generation_known: bool,
     last_gfx: u32,
     last_gfx_known: bool,
+    last_deform: u32,
+    last_deform_known: bool,
     opaque: Vec<WorldVertex>,
     alpha: Vec<WorldVertex>,
     distant: Vec<WorldVertex>,
@@ -512,6 +514,8 @@ impl Renderer {
                 last_generation_known: false,
                 last_gfx: 0,
                 last_gfx_known: false,
+                last_deform: 0,
+                last_deform_known: false,
                 opaque: Vec::with_capacity(18_000),
                 alpha: Vec::with_capacity(8_000),
                 distant: Vec::with_capacity(8_000),
@@ -560,7 +564,23 @@ impl Renderer {
         }
         missing.sort_unstable();
         // Build faster during the title pre-render wait.
-        let quota = if g.prerender.is_some() { 10 } else if self.chunks.is_empty() { 30 } else { 3 };
+        let mut quota = if g.prerender.is_some() { 10 } else if self.chunks.is_empty() { 30 } else { 3 };
+        // Skills reshape the ground: rebuild only the chunks the blast touches (HTML retileChunk).
+        let dv = world::deform_ver();
+        if !self.last_deform_known || self.last_deform != dv {
+            self.last_deform_known = true;
+            self.last_deform = dv;
+            let stale: Vec<(i32, i32)> = self.chunks.keys().copied().filter(|&(cx, cz)| world::chunk_deformed(cx, cz)).collect();
+            for k in stale {
+                if let Some(c) = self.chunks.remove(&k) {
+                    unsafe {
+                        glDeleteBuffers(1, &c.vbo);
+                        glDeleteBuffers(1, &c.ibo);
+                    }
+                }
+            }
+            quota = quota.max(8);
+        }
         for (d2, cx, cz) in missing.into_iter().take(quota) {
             let mesh = world::build_chunk(cx, cz);
             if mesh.verts.is_empty() || mesh.idx.is_empty() {
@@ -937,6 +957,34 @@ fn add_ground_ring(out: &mut Vec<WorldVertex>, c: V3, radius: f32, thick: f32, c
         out.push(WorldVertex::new(a, n, col));
         out.push(WorldVertex::new(d, n, col));
         out.push(WorldVertex::new(e, n, col));
+    }
+}
+
+/// Ground ring drawn as rotating dashes (rune circles and target markers).
+fn add_ground_dash_ring(out: &mut Vec<WorldVertex>, c: V3, radius: f32, thick: f32, col: [f32; 4], segs: usize, duty: f32, rot: f32) {
+    let r0 = (radius - thick * 0.5).max(0.05);
+    let r1 = radius + thick * 0.5;
+    let n = V3::ZERO;
+    let segs = segs.max(3);
+    let span = std::f32::consts::TAU / segs as f32;
+    let steps = 4usize;
+    for i in 0..segs {
+        let a0 = rot + i as f32 * span;
+        let a1 = a0 + span * duty.clamp(0.1, 1.0);
+        for k in 0..steps {
+            let t0 = a0 + (a1 - a0) * k as f32 / steps as f32;
+            let t1 = a0 + (a1 - a0) * (k + 1) as f32 / steps as f32;
+            let a = V3::new(c.x + t0.cos() * r0, c.y, c.z + t0.sin() * r0);
+            let b = V3::new(c.x + t0.cos() * r1, c.y, c.z + t0.sin() * r1);
+            let d = V3::new(c.x + t1.cos() * r1, c.y, c.z + t1.sin() * r1);
+            let e = V3::new(c.x + t1.cos() * r0, c.y, c.z + t1.sin() * r0);
+            out.push(WorldVertex::new(a, n, col));
+            out.push(WorldVertex::new(b, n, col));
+            out.push(WorldVertex::new(d, n, col));
+            out.push(WorldVertex::new(a, n, col));
+            out.push(WorldVertex::new(d, n, col));
+            out.push(WorldVertex::new(e, n, col));
+        }
     }
 }
 
@@ -2588,6 +2636,93 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         let size = pt.size * (1.0 - 0.8 * t) * 1.35;
         let col = [pt.color[0], pt.color[1], pt.color[2], pt.color[3] * fade * 1.25];
         add_glow(glow, pt.pos, cam_r, cam_u, size, col);
+    }
+
+    // Magic visuals (HTML MAGIC.fx): aura bursts and the Doom black hole.
+    for fx in &g.magic_fx {
+        let u = (fx.t / fx.life.max(0.01)).clamp(0.0, 1.0);
+        let fade = (1.0 - u) * (1.0 - u);
+        let c = fx.color;
+        match fx.kind {
+            0 => {
+                // Aura: expanding elemental ground ring plus a rising column of light.
+                let rad = 0.7 + fx.m * (0.4 + 2.8 * (u * (2.0 - u)));
+                add_ground_ring(glow, fx.pos, rad, 0.16 + 0.30 * (1.0 - u), [c[0], c[1], c[2], 0.9 * fade], 40);
+                add_ground_ring(glow, fx.pos + V3::new(0.0, 0.06, 0.0), rad * 0.62, 0.10 + 0.18 * (1.0 - u), [1.0, 0.98, 0.86, 0.55 * fade], 32);
+                for k in 0..6 {
+                    let a = k as f32 * 1.047 + g.time * 2.4;
+                    let p = fx.pos + V3::new(a.cos() * rad * 0.82, 0.5 + 1.6 * u + 0.35 * (k % 2) as f32, a.sin() * rad * 0.82);
+                    add_glow(glow, p, cam_r, cam_u, 0.55 * fx.m + 0.25, [c[0], c[1], c[2], 0.55 * fade]);
+                }
+                add_glow(glow, fx.pos + V3::new(0.0, 0.9 + 1.2 * u, 0.0), cam_r, cam_u, (1.6 + 2.4 * u) * fx.m, [c[0], c[1], c[2], 0.32 * fade]);
+            }
+            _ => {
+                // Doom: a dark core with a violet accretion ring and a purple halo.
+                let r = fx.m * (0.75 + 0.25 * (1.0 - u));
+                let core = fx.pos + V3::new(0.0, 1.4, 0.0);
+                add_octahedron(alpha, core, r * 0.8, r, r * 0.8, [0.02, 0.01, 0.05, 0.98]);
+                add_ground_ring(glow, fx.pos, r * 1.9, 0.34 + 0.22 * (1.0 - u), [0.62, 0.34, 1.0, 0.85 * fade + 0.1], 40);
+                add_glow(glow, core, cam_r, cam_u, r * 3.2, [0.30, 0.16, 0.62, 0.42 * fade + 0.08]);
+                for k in 0..7 {
+                    let a = k as f32 * 0.897 + g.time * 3.2;
+                    let rr = r * (1.8 - 0.5 * u);
+                    let p = fx.pos + V3::new(a.cos() * rr, 1.1 + 0.5 * (a * 2.0 + g.time * 3.0).sin(), a.sin() * rr);
+                    add_glow(glow, p, cam_r, cam_u, 0.42, [0.78, 0.52, 1.0, 0.7 * fade + 0.08]);
+                }
+            }
+        }
+    }
+
+    // Charge sigil: a rotating rune circle under the player while a skill charges (HTML charge sigils).
+    if let Some((el, _, ct)) = g.charge {
+        let e = crate::game::ELEMENTS[el.min(crate::game::ELEMENTS.len() - 1)];
+        let c = e.color;
+        let u = (ct / 1.15).clamp(0.0, 1.0);
+        let pp = g.player.pos;
+        let base = V3::new(pp.x, world::floor_at(pp.x, pp.z) + 0.09, pp.z);
+        let rr = 1.5 + 1.7 * u;
+        add_ground_dash_ring(glow, base, rr, 0.13 + 0.09 * u, [c[0], c[1], c[2], 0.75 + 0.25 * u], 12, 0.55, g.time * 1.8);
+        add_ground_ring(glow, base + V3::new(0.0, 0.02, 0.0), rr * 0.62, 0.08, [1.0, 0.97, 0.88, 0.55], 24);
+        add_ground_dash_ring(glow, base + V3::new(0.0, 0.02, 0.0), rr * 0.62, 0.10, [c[0], c[1], c[2], 0.85], 6, 0.4, -g.time * 2.6);
+        for k in 0..6 {
+            let a = k as f32 * 1.047 + g.time * 1.8;
+            let dx = a.cos() * rr;
+            let dz = a.sin() * rr;
+            add_glow(glow, base + V3::new(dx, 0.18, dz), cam_r, cam_u, 0.38 + 0.16 * u, [c[0], c[1], c[2], 0.85]);
+        }
+        // Rising sparks inside the circle.
+        for k in 0..5 {
+            let a = k as f32 * 1.257 + g.time * 3.0 + u * 4.0;
+            let hgt = ((g.time * 2.2 + k as f32 * 0.7) % 1.0) * (1.4 + 1.6 * u);
+            add_glow(glow, base + V3::new(a.cos() * rr * 0.7, 0.3 + hgt, a.sin() * rr * 0.7), cam_r, cam_u, 0.28, [c[0], c[1], c[2], 0.75 * (1.0 - hgt / (2.6 + 1.0 * u))]);
+        }
+    }
+
+    // Pending skill blasts (HTML boom fx): a ground target ring and a falling meteor.
+    for b in &g.booms {
+        let c = b.color;
+        let lead = b.t.max(0.0);
+        let u = (1.0 - (lead / 1.4).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        let gr = b.radius * (0.22 + 0.78 * u);
+        let gy = b.pos.y.max(world::floor_at(b.pos.x, b.pos.z) + 0.14);
+        let gc = V3::new(b.pos.x, gy, b.pos.z);
+        add_ground_ring(glow, gc, gr, 0.18 + 0.26 * u, [c[0], c[1], c[2], 0.5 + 0.4 * u], 44);
+        add_ground_dash_ring(glow, gc + V3::new(0.0, 0.03, 0.0), gr * 0.68, 0.12, [c[0] * 0.5 + 0.5, c[1] * 0.5 + 0.5, c[2] * 0.5 + 0.5, 0.75], 8, 0.45, g.time * 3.0);
+        // Falling body: high above at first, slams into the ring as the timer ends.
+        let fall = 27.0 + 14.0 * b.big;
+        let hgt = lead * fall;
+        let rock = gc + V3::new(0.0, 0.9 + hgt, 0.0);
+        let size = 0.9 + 0.55 * b.big;
+        add_octahedron(alpha, rock, size * 0.7, size, size * 0.7, [c[0] * 0.55 + 0.25, c[1] * 0.55 + 0.15, c[2] * 0.55 + 0.10, 0.96]);
+        add_glow(glow, rock + V3::new(0.0, 0.3, 0.0), cam_r, cam_u, size * 5.5, [c[0], c[1], c[2], 0.55]);
+        add_glow(glow, rock, cam_r, cam_u, size * 2.4, [1.0, 0.95, 0.82, 0.8]);
+        let trail_n = 5usize;
+        for k in 1..=trail_n {
+            let tp = rock + V3::new(0.0, k as f32 * 1.15 * (0.6 + 0.3 * b.big), 0.0);
+            add_glow(glow, tp, cam_r, cam_u, size * (2.6 - 0.35 * k as f32), [c[0], c[1], c[2], 0.5 - 0.08 * k as f32]);
+        }
+        // A thin pillar of light marks the landing spot.
+        add_glow(glow, gc + V3::new(0.0, 2.2, 0.0), cam_r, cam_u, gr * 0.9, [c[0], c[1], c[2], 0.20 + 0.16 * u]);
     }
 
     // Ribbon trails: sword swings, dodge dashes and fast-flight wing trails.

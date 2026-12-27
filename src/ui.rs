@@ -526,54 +526,63 @@ impl UiBatch {
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
         self.fantasy_panel(x, y, w, h, r);
     }
-    /// Gold primary button: dark outline, bevelled gold edge, warm gradient body and a top shine.
+    /// HTML gold material: `linear-gradient(145deg,#ffe09a,#d79b34)` plus a soft drop shadow.
+    fn gold_fill(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
+        self.rounded_rect(x, y + 5.0, w, h, r + 4.0, rgba(0x000000, 0.10));
+        self.rounded_rect(x, y + 3.0, w, h, r + 1.0, rgba(0x000000, 0.18));
+        self.rounded_rect(x, y, w, h, r, rgba(0xD79B34, 1.0));
+        // Upper-left light of the 145deg gradient.
+        self.rounded_rect(x, y, w, h * 0.55, r, rgba(0xFFE09A, 0.55));
+        self.rounded_rect(x, y, w, h * 0.30, r, rgba(0xFFF2CC, 0.30));
+    }
+    /// Gold primary button: HTML `.ov .pri` / `.seg button.on` material.
     pub fn gold_button(&mut self, hit: &Hit, r: f32) {
-        self.rounded_rect(hit.x, hit.y + 2.0, hit.w, hit.h, r, rgba(0x000000, 0.38));
-        self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0x4A3210, 1.0));
-        self.rounded_rect(hit.x + 1.0, hit.y + 1.0, hit.w - 2.0, hit.h - 2.0, (r - 1.0).max(0.0), rgba(0xC98A2C, 1.0));
-        self.rounded_rect(hit.x + 2.0, hit.y + 2.0, hit.w - 4.0, hit.h - 4.0, (r - 2.0).max(0.0), rgba(0xF0B84E, 1.0));
-        self.rounded_rect(hit.x + 2.4, hit.y + 2.4, hit.w - 4.8, (hit.h - 4.4) * 0.52, (r - 2.0).max(0.0), rgba(0xFFE49A, 0.92));
-        self.rounded_rect(hit.x + 2.4, hit.y + 2.4, hit.w - 4.8, (hit.h - 4.4) * 0.24, (r - 2.0).max(0.0), rgba(0xFFF8E0, 0.38));
+        self.gold_fill(hit.x, hit.y, hit.w, hit.h, r);
     }
-    /// Plaque button: dark wood fill with a gold rim; active = bright gold.
+    /// Glass button: HTML `.gb` material (`rgba(18,24,44,.52)` fill, thin warm border).
+    /// Active uses the HTML gold gradient `rgba(255,217,138,.55) -> rgba(214,150,50,.5)`.
     pub fn glass_button(&mut self, hit: &Hit, r: f32, active: bool) {
-        self.rounded_rect(hit.x, hit.y + 1.8, hit.w, hit.h, r, rgba(0x000000, 0.36));
-        self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0x3A2A10, 0.96));
-        self.rounded_rect(hit.x + 1.0, hit.y + 1.0, hit.w - 2.0, hit.h - 2.0, (r - 1.0).max(0.0), if active { rgba(0xFFE08A, 1.0) } else { rgba(0xE2BC64, 0.88) });
-        self.rounded_rect(hit.x + 2.0, hit.y + 2.0, hit.w - 4.0, hit.h - 4.0, (r - 2.0).max(0.0), if active { rgba(0xF2B44A, 1.0) } else { rgba(0x231A12, 0.82) });
         if active {
-            self.rounded_rect(hit.x + 2.4, hit.y + 2.4, hit.w - 4.8, (hit.h - 4.4) * 0.42, (r - 2.0).max(0.0), rgba(0xFFF0B8, 0.62));
-        } else {
-            self.rounded_rect(hit.x + 2.4, hit.y + 2.4, hit.w - 4.8, (hit.h - 4.4) * 0.40, (r - 2.0).max(0.0), rgba(0xFFFFFF, 0.07));
+            self.rounded_rect(hit.x, hit.y + 4.0, hit.w, hit.h, r + 3.0, rgba(0x000000, 0.10));
+            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xD69632, 0.80));
+            self.rounded_rect(hit.x, hit.y, hit.w, hit.h * 0.55, r, rgba(0xFFD98A, 0.55));
+            self.rounded_rect(hit.x, hit.y, hit.w, hit.h * 0.28, r, rgba(0xFFEAC0, 0.28));
+            return;
         }
+        self.rounded_rect(hit.x, hit.y + 4.0, hit.w, hit.h, r + 3.0, rgba(0x000000, 0.10));
+        self.rounded_rect(hit.x, hit.y + 2.0, hit.w, hit.h, r + 1.0, rgba(0x000000, 0.12));
+        self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xFFECBE, 0.22));
+        self.rounded_rect(hit.x + 1.0, hit.y + 1.0, hit.w - 2.0, hit.h - 2.0, (r - 1.0).max(0.0), rgba(0x12182C, 0.52));
     }
-    /// Gem orb: gold ring with a coloured gem core, inner shade, shine arc and optional glow.
+    /// Gem orb: HTML `.ab` material, `radial-gradient(circle at 35% 30%, rgba(255,244,210,.28), rgba(30,36,60,.55))`,
+    /// tinted by the element color; active/hold turns to the warm gold gradient.
     pub fn gem_orb(&mut self, hit: &Hit, s: f32, col: [f32; 3], active: bool, glow: f32) {
         let cx = hit.cx();
         let cy = hit.cy();
         let r = hit.r();
         if glow > 0.0 {
-            self.circle(cx, cy, r + 8.0 * s, [col[0], col[1], col[2], 0.16 * glow], 28);
-            self.circle(cx, cy, r + 4.0 * s, [col[0], col[1], col[2], 0.26 * glow], 28);
+            self.circle(cx, cy, r + 9.0 * s, [col[0], col[1], col[2], 0.14 * glow], 28);
+            self.circle(cx, cy, r + 4.5 * s, [col[0], col[1], col[2], 0.24 * glow], 28);
         }
-        self.circle(cx, cy + 3.0 * s, r + 1.6 * s, rgba(0x000000, 0.42), 30);
-        self.circle(cx, cy, r + 2.0 * s, rgba(0x3A2A10, 1.0), 30);
-        self.circle(cx, cy, r + 1.1 * s, if active { rgba(0xFFF2C0, 1.0) } else { rgba(0xE6BE62, 0.96) }, 30);
-        let inner = [col[0] * 0.42 + 0.58, col[1] * 0.42 + 0.58, col[2] * 0.42 + 0.58, 0.98];
-        let outer = [col[0] * 0.34, col[1] * 0.34, col[2] * 0.34, 0.96];
-        self.circle_radial(cx, cy, r, inner, outer, 30);
-        self.ring(cx, cy, r, (r - 1.5 * s).max(0.0), rgba(0x000000, 0.26), 30);
-        self.arc(cx, cy, r * 0.72, -2.8, -1.3, 1.5 * s, [1.0, 1.0, 1.0, 0.26], 12);
-        self.diamond(cx, cy - r - 1.4 * s, 2.6 * s, 3.4 * s, rgba(0xFFF2C0, 0.95));
-        self.diamond(cx, cy + r + 1.4 * s, 2.6 * s, 3.4 * s, rgba(0xFFF2C0, 0.95));
+        // Drop shadow `0 5px 16px rgba(0,0,0,.35)`.
+        self.circle(cx, cy + 6.0 * s, r + 3.0 * s, rgba(0x000000, 0.14), 30);
+        self.circle(cx, cy + 4.0 * s, r + 1.5 * s, rgba(0x000000, 0.22), 30);
+        // 1px border.
+        self.circle(cx, cy, r + 1.0 * s, rgba(0xFFECBE, 0.22), 32);
+        if active {
+            self.circle_radial(cx - r * 0.25, cy - r * 0.3, r * 1.28, rgba(0xFFECAA, 0.92), [0.863, 0.588, 0.157, 0.80], 32);
+        } else {
+            let inner = [0.15 + col[0] * 0.35, 0.17 + col[1] * 0.35, 0.28 + col[2] * 0.35, 0.72];
+            let outer = [0.07 + col[0] * 0.42, 0.09 + col[1] * 0.42, 0.16 + col[2] * 0.42, 0.86];
+            self.circle_radial(cx - r * 0.30, cy - r * 0.40, r * 1.55, inner, outer, 32);
+            // Specular highlight of the radial gradient (light from 35% 30%).
+            self.circle_radial(cx - r * 0.30, cy - r * 0.40, r * 0.75, [1.0, 0.96, 0.82, 0.30], [1.0, 0.96, 0.82, 0.0], 24);
+        }
     }
-    /// Rounded pill button with the plank look of a `.gb` button.
+    /// Rounded pill button with the HTML `.pill` glass material (radius 14).
     pub fn pill(&mut self, hit: &Hit, active: bool) {
-        let r = hit.h * 0.42;
+        let r = 14.0f32.min(hit.h * 0.5);
         self.glass_button(hit, r, active);
-        // Two small gold studs at the ends.
-        self.diamond(hit.x + 5.0, hit.cy(), 2.4, 2.4, if active { rgba(0x4A3210, 0.9) } else { rgba(0xFFE8A8, 0.9) });
-        self.diamond(hit.x + hit.w - 5.0, hit.cy(), 2.4, 2.4, if active { rgba(0x4A3210, 0.9) } else { rgba(0xFFE8A8, 0.9) });
     }
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, col: [f32; 4]) {
         let dx = x1 - x0;
