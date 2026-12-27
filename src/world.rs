@@ -894,23 +894,53 @@ fn add_tower(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, radius: f32, height: 
     mb.set_mat(0.0);
 }
 
+/// Faceted glowing crystal: a narrow base ring, a bulging ring at one third height and a pointed
+/// tip. Each side facet gets its own brightness, so it reads as a cut gem instead of a flat prism.
+/// All faces use MAT_EMISSIVE (unlit); return value is the tip position.
+fn crystal_shard(mb: &mut MeshBuilder, base: V3, r: f32, h: f32, sides: usize, seed: f32) -> V3 {
+    let tau = std::f32::consts::TAU;
+    let mut ring = Vec::with_capacity(sides);
+    let mut low = Vec::with_capacity(sides);
+    for i in 0..sides {
+        let a = i as f32 * tau / sides as f32 + seed;
+        let rr = r * (0.86 + 0.22 * ((i as f32 * 2.3 + seed * 3.0).sin().abs()));
+        ring.push(V3::new(base.x + a.cos() * rr, base.y + h * 0.34, base.z + a.sin() * rr));
+        let a2 = a + 0.22;
+        low.push(V3::new(base.x + a2.cos() * r * 0.50, base.y, base.z + a2.sin() * r * 0.50));
+    }
+    let tip = V3::new(base.x + 0.10 * r, base.y + h, base.z - 0.06 * r);
+    for i in 0..sides {
+        let j = (i + 1) % sides;
+        let mid = (ring[i] + ring[j]) * 0.5;
+        let n = V3::new(mid.x - base.x, r * 0.25, mid.z - base.z).norm();
+        let tone = [0.66f32, 0.86, 0.98, 0.76][i % 4];
+        let c_lo = [0.34 * tone, 0.80 * tone, 0.92 * tone, 1.0];
+        let c_hi = [0.50 * tone + 0.16, 0.93 * tone, 1.0, 1.0];
+        mb.quad_n(low[i], ring[i], ring[j], low[j], n, c_lo);
+        mb.tri_n(ring[i], tip, ring[j], n, n, n, c_hi);
+    }
+    tip
+}
+
 fn add_crystal_beacon(mb: &mut MeshBuilder, x: f32, z: f32, big: bool) {
     let y = height_at(x, z);
     let stone = rgba(0x5A6070, 1.0);
-    let cyan = rgba(0x6FE6F2, 1.0);
-    let pale = rgba(0xD8FCFF, 1.0);
-    let rad = if big { 2.4 } else { 1.6 };
-    let hgt = if big { 7.5 } else { 4.6 };
+    let stone2 = rgba(0x454B5C, 1.0);
+    let rad = if big { 2.5 } else { 1.7 };
+    let hgt = if big { 8.4 } else { 5.4 };
     mb.set_mat(MAT_STONE);
-    mb.prism(V3::new(x, y, z), rad * 1.35, rad * 1.05, 0.35, 8, stone);
-    // faceted crystal: a prism base plus a pyramid tip, all unlit so it glows at night.
-    let mut glow = MeshBuilder::new();
-    glow.set_mat(MAT_EMISSIVE);
-    glow.prism(V3::new(x, y + 0.35, z), rad * 0.65, rad, hgt, 5, cyan);
-    glow.pyramid(V3::new(x, y + 0.35 + hgt, z), rad * 0.98, rad * 1.15, rad * 2.6, pale);
-    // inner white core
-    glow.prism(V3::new(x, y + 0.6, z), rad * 0.2, rad * 0.32, hgt * 0.85, 4, pale);
-    mb.append_mesh(glow);
+    // stepped octagonal stone plinth
+    mb.prism(V3::new(x, y - 0.1, z), rad * 1.55, rad * 1.35, 0.38, 8, stone2);
+    mb.prism(V3::new(x, y + 0.26, z), rad * 1.24, rad * 1.04, 0.34, 8, stone);
+    mb.set_mat(MAT_EMISSIVE);
+    let base = V3::new(x, y + 0.58, z);
+    crystal_shard(mb, base, rad * 0.62, hgt, 5, 0.3);
+    // small side shards leaning out around the main crystal
+    for k in 0..3 {
+        let a = 2.1 * k as f32 + 0.6;
+        let p = V3::new(x + a.cos() * rad * 0.60, y + 0.55, z + a.sin() * rad * 0.60);
+        crystal_shard(mb, p, rad * 0.24, hgt * (0.34 + 0.06 * (k % 2) as f32), 4, a);
+    }
     mb.set_mat(0.0);
 }
 

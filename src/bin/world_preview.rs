@@ -217,7 +217,7 @@ fn tex_ground(u: f32, v: f32) -> [f32; 3] {
     let blade = if s > 0.66 { 0.10 } else { 0.0 };
     let pb = fbm(u * 32.0, v * 32.0);
     let peb = if pb > 0.72 { (pb - 0.72) * 1.4 } else { 0.0 };
-    let l = 0.74 + (n - 0.5) * 0.80 + (g - 0.5) * 0.45 + blade * 1.6 + peb * 0.9;
+    let l = 0.74 + (n - 0.5) * 0.80 + (g - 0.5) * 0.45 + blade * 1.0 + peb * 0.6;
     [l, l * (1.01 + blade * 0.08), l * 0.94]
 }
 fn tex_masonry(u: f32, v: f32) -> [f32; 3] {
@@ -255,7 +255,7 @@ fn tex_plaster(u: f32, v: f32) -> [f32; 3] {
     let n = fbm(u * 6.0, v * 6.0);
     let g = fbm(u * 80.0, v * 80.0);
     let crack = if 1.0 - (fbm(u * 9.0, v * 9.0) * 2.0 - 1.0).abs() > 0.965 { 0.80 } else { 1.0 };
-    let l = (0.88 + (n - 0.5) * 0.55 + (g - 0.5) * 0.30) * crack;
+    let l = (0.88 + (n - 0.5) * 0.40 + (g - 0.5) * 0.22) * crack;
     [l, l * 0.985, l * 0.95]
 }
 fn tex_wood(u: f32, v: f32) -> [f32; 3] {

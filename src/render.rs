@@ -162,7 +162,7 @@ vec3 texGround(vec2 uv) {
     float blade = s > 0.66 ? 0.10 : 0.0;
     float pb = fbm(uv * 32.0);
     float peb = pb > 0.72 ? (pb - 0.72) * 1.4 : 0.0;
-    float l = 0.74 + (n - 0.5) * 0.80 + (g - 0.5) * 0.45 + blade * 1.6 + peb * 0.9;
+    float l = 0.74 + (n - 0.5) * 0.80 + (g - 0.5) * 0.45 + blade * 1.0 + peb * 0.6;
     return vec3(l, l * (1.01 + blade * 0.08), l * 0.94);
 }
 vec3 texMasonry(vec2 uv) {
@@ -201,7 +201,7 @@ vec3 texPlaster(vec2 uv) {
     float n = fbm(uv * 6.0);
     float g = fbm(uv * 80.0);
     float crack = (1.0 - abs(fbm(uv * 9.0) * 2.0 - 1.0) > 0.965) ? 0.80 : 1.0;
-    float l = (0.88 + (n - 0.5) * 0.55 + (g - 0.5) * 0.30) * crack;
+    float l = (0.88 + (n - 0.5) * 0.40 + (g - 0.5) * 0.22) * crack;
     return vec3(l, l * 0.985, l * 0.95);
 }
 vec3 texWood(vec2 uv) {
