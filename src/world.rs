@@ -1205,21 +1205,38 @@ fn add_crystal_beacon(mb: &mut MeshBuilder, x: f32, z: f32, big: bool) {
     let y = height_at(x, z);
     let stone = rgba(0x5A6070, 1.0);
     let stone2 = rgba(0x454B5C, 1.0);
+    let stone_dark = rgba(0x363B48, 1.0);
+    let glow = rgba(0x9FFFE0, 1.0);
     let rad = if big { 2.5 } else { 1.7 };
     let hgt = if big { 8.4 } else { 5.4 };
     mb.set_mat(MAT_STONE);
-    // stepped octagonal stone plinth
-    mb.prism(V3::new(x, y - 0.1, z), rad * 1.55, rad * 1.35, 0.38, 8, stone2);
-    mb.prism(V3::new(x, y + 0.26, z), rad * 1.24, rad * 1.04, 0.34, 8, stone);
+    // stepped octagonal stone plinth with a dark base ring
+    mb.prism(V3::new(x, y - 0.18, z), rad * 1.7, rad * 1.55, 0.32, 8, stone_dark);
+    mb.prism(V3::new(x, y + 0.14, z), rad * 1.55, rad * 1.35, 0.38, 8, stone2);
+    mb.prism(V3::new(x, y + 0.52, z), rad * 1.24, rad * 1.04, 0.34, 8, stone);
+    // small corner buttresses
+    for k in 0..4 {
+        let a = k as f32 * 1.571;
+        mb.box_yaw(V3::new(x + a.cos() * rad * 0.95, y + 0.7, z + a.sin() * rad * 0.95), 0.35, 0.6, 0.35, 0.0, stone2);
+    }
     mb.set_mat(MAT_CRYSTAL);
-    let base = V3::new(x, y + 0.58, z);
+    let base = V3::new(x, y + 0.86, z);
     crystal_shard(mb, base, rad * 0.62, hgt, 5, 0.3);
     // small side shards leaning out around the main crystal
-    for k in 0..3 {
+    for k in 0..4 {
         let a = 2.1 * k as f32 + 0.6;
-        let p = V3::new(x + a.cos() * rad * 0.60, y + 0.55, z + a.sin() * rad * 0.60);
-        crystal_shard(mb, p, rad * 0.24, hgt * (0.34 + 0.06 * (k % 2) as f32), 4, a);
+        let p = V3::new(x + a.cos() * rad * 0.62, y + 0.7, z + a.sin() * rad * 0.62);
+        crystal_shard(mb, p, rad * 0.22, hgt * (0.30 + 0.08 * (k % 2) as f32), 4, a);
     }
+    // glowing ring of motes at the base
+    let mut gl = MeshBuilder::new();
+    gl.set_mat(MAT_EMISSIVE);
+    for k in 0..8 {
+        let a = k as f32 * 0.785;
+        let d = rad * 0.95;
+        gl.ellipsoid(V3::new(x + a.cos() * d, y + 1.0, z + a.sin() * d), V3::splat(0.18), 4, 2, glow, 0.0);
+    }
+    mb.append_mesh(gl);
     mb.set_mat(0.0);
 }
 
@@ -1328,25 +1345,67 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
             let (px, pz) = rot_local(s, 0.0, 0.0);
             let y = height_at(px, pz) - 0.2;
             let stone = rgba(0x9B8E76, 1.0);
+            let stone2 = rgba(0x8A7E66, 1.0);
+            let stone_dark = rgba(0x6B6250, 1.0);
             let gold = rgba(0xD9B25E, 1.0);
+            let gold2 = rgba(0xF2D38A, 1.0);
             let glow = rgba(0xFFE9A8, 1.0);
+            let cyan = rgba(0x9FFFE0, 1.0);
             mb.set_mat(MAT_STONE);
-            mb.box_yaw(V3::new(px, y + 2.0, pz), 28.0, 2.0, 28.0, yaw, stone);
+            // stepped base with corner buttresses
+            mb.box_yaw(V3::new(px, y + 1.2, pz), 30.0, 1.4, 30.0, yaw, stone_dark);
+            mb.box_yaw(V3::new(px, y + 2.6, pz), 28.0, 1.2, 28.0, yaw, stone);
+            for k in 0..4 {
+                let a = k as f32 * 1.571;
+                let cx = px + a.cos() * 13.0;
+                let cz = pz + a.sin() * 13.0;
+                mb.box_yaw(V3::new(cx, y + 4.0, cz), 2.6, 2.8, 2.6, yaw, stone2);
+            }
             mb.box_yaw(V3::new(px, y + 6.0, pz), 21.0, 2.2, 21.0, yaw, stone);
-            mb.box_yaw(V3::new(px, y + 10.0, pz), 14.0, 2.2, 14.0, yaw, stone);
+            mb.box_yaw(V3::new(px, y + 8.6, pz), 17.0, 1.4, 17.0, yaw, stone2);
+            mb.box_yaw(V3::new(px, y + 10.4, pz), 14.0, 1.6, 14.0, yaw, stone);
+            // glowing rune bands on each step
+            mb.set_mat(MAT_EMISSIVE);
+            for k in 0..4 {
+                let a = k as f32 * 1.571;
+                mb.box_yaw(V3::new(px + a.cos() * 12.0, y + 6.6, pz + a.sin() * 12.0), 0.6, 0.15, 2.4, yaw + a, glow);
+            }
             mb.set_mat(0.0);
             mb.box_yaw(V3::new(px, y + 15.5, pz), 7.0, 3.5, 7.0, yaw, gold);
+            mb.box_yaw(V3::new(px, y + 19.2, pz), 5.0, 0.6, 5.0, yaw, gold2);
             let mut gl = MeshBuilder::new();
             gl.set_mat(MAT_EMISSIVE);
-            gl.prism(V3::new(px, y + 19.0, pz), 1.6, 2.2, 12.0, 6, glow);
-            gl.pyramid(V3::new(px, y + 31.0, pz), 2.15, 2.15, 5.0, glow);
+            gl.prism(V3::new(px, y + 19.8, pz), 1.6, 2.2, 12.0, 6, glow);
+            gl.pyramid(V3::new(px, y + 31.8, pz), 2.15, 2.15, 5.0, glow);
+            // ring of small crystals around the base
+            for k in 0..8 {
+                let a = k as f32 * 0.785;
+                let d = 12.0;
+                let cx = px + a.cos() * d;
+                let cz = pz + a.sin() * d;
+                let cy = height_at(cx, cz);
+                gl.set_mat(MAT_CRYSTAL);
+                crystal_shard(&mut gl, V3::new(cx, cy - 0.2, cz), 0.9, 4.0, 4, a);
+            }
+            // floating cyan orbs
+            for k in 0..6 {
+                let a = k as f32 * 1.047 + 0.3;
+                let d = 9.0;
+                gl.set_mat(MAT_EMISSIVE);
+                gl.ellipsoid(V3::new(px + a.cos() * d, y + 12.0 + (k % 3) as f32 * 1.6, pz + a.sin() * d), V3::splat(0.6), 5, 3, cyan, 0.0);
+            }
             mb.append_mesh(gl);
+            mb.set_mat(0.0);
         }
         Kind::Ruins => {
             let (px, pz) = rot_local(s, 0.0, 0.0);
             let y = height_at(px, pz);
             let stone = rgba(0x8A8A8E, 0.95);
+            let stone2 = rgba(0x737378, 0.95);
+            let stone_dark = rgba(0x5A5A5E, 0.95);
+            let moss = rgba(0x4E7A3A, 0.9);
             mb.set_mat(MAT_STONE);
+            // four corner pillars, varied heights and breakage
             for i in 0..4 {
                 let (lx, lz) = match i {
                     0 => (-9.0, -9.0),
@@ -1357,15 +1416,41 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
                 let (hx, hz) = rot_local(s, lx, lz);
                 let hy = height_at(hx, hz);
                 let broken = if i == 1 || i == 2 { 2.4 } else { 6.5 };
-                mb.prism(V3::new(hx, hy - 0.3, hz), 1.5, 1.25, broken, 7, stone);
+                mb.prism(V3::new(hx, hy - 0.3, hz), 1.5, 1.25, broken, 7, if i % 2 == 0 { stone } else { stone2 });
+                // chipped cap on the standing pillars
                 if i == 0 || i == 3 {
-                    mb.box_yaw(V3::new(hx, hy + broken + 0.25, hz), 2.0, 0.4, 2.0, yaw, stone);
+                    mb.box_yaw(V3::new(hx, hy + broken + 0.25, hz), 2.0, 0.4, 2.0, yaw, stone2);
+                    mb.box_yaw(V3::new(hx, hy + broken + 0.75, hz), 1.6, 0.25, 1.6, yaw, stone_dark);
+                } else {
+                    // broken stub with a jagged top
+                    mb.box_yaw(V3::new(hx, hy + broken + 0.15, hz), 1.7, 0.3, 1.7, yaw, stone_dark);
                 }
+                // moss tuft on the north face of standing pillars
+                if i == 0 || i == 3 {
+                    mb.set_mat(MAT_LEAF);
+                    mb.ellipsoid(V3::new(hx - yaw.sin() * 1.3, hy + broken * 0.55, hz + yaw.cos() * 1.3), V3::new(0.7, 0.35, 0.7), 5, 3, moss, yaw);
+                    mb.set_mat(MAT_STONE);
+                }
+                // rubble pile at the base of each pillar
+                mb.set_mat(MAT_ROCK);
+                for k in 0..3 {
+                    let a = k as f32 * 2.1 + i as f32 * 0.9;
+                    let rx = hx + a.cos() * (1.6 + k as f32 * 0.4);
+                    let rz = hz + a.sin() * (1.6 + k as f32 * 0.4);
+                    let ry = height_at(rx, rz);
+                    let rr = 0.32 + 0.12 * ((i + k) % 3) as f32;
+                    mb.ellipsoid(V3::new(rx, ry + rr * 0.3, rz), V3::new(rr * 1.1, rr * 0.6, rr), 5, 3, if k % 2 == 0 { stone } else { stone_dark }, a);
+                }
+                mb.set_mat(MAT_STONE);
             }
-            mb.box_yaw(V3::new(px, y + 0.5, pz), 2.2, 0.5, 2.2, yaw, stone);
+            // cracked central floor slab
+            mb.box_yaw(V3::new(px, y + 0.18, pz), 5.0, 0.36, 5.0, yaw, stone2);
+            mb.box_yaw(V3::new(px + 0.6, y + 0.20, pz - 0.4), 1.6, 0.12, 1.2, yaw + 0.3, stone_dark);
+            // glowing central crystal swirl (portal)
             let mut gl = MeshBuilder::new();
             gl.set_mat(MAT_EMISSIVE);
             gl.prism(V3::new(px, y + 1.0, pz), 0.6, 0.9, 3.2, 5, rgba(0x9F7BFF, 1.0));
+            gl.ellipsoid(V3::new(px, y + 0.6, pz), V3::new(1.2, 0.25, 1.2), 6, 3, rgba(0x6A4CFF, 0.7), 0.0);
             mb.append_mesh(gl);
             // stone portal arch facing the approach; the swirl disc is drawn in render.rs
             let (p1x, p1z) = rot_local(s, -2.7, 6.5);
@@ -1375,23 +1460,90 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
             let by2 = height_at(p2x, p2z);
             let my = (by1 + by2) * 0.5;
             mb.set_mat(MAT_STONE);
-            mb.box_yaw(V3::new(p1x, by1 + 2.0, p1z), 0.55, 2.1, 0.55, yaw, stone);
-            mb.box_yaw(V3::new(p2x, by2 + 2.0, p2z), 0.55, 2.1, 0.55, yaw, stone);
-            mb.box_yaw(V3::new(mx, my + 4.2, mz), 3.3, 0.55, 0.62, yaw, stone);
+            // thicker pillars with bases and caps
+            mb.box_yaw(V3::new(p1x, by1 - 0.15, p1z), 0.85, 0.3, 0.85, yaw, stone2);
+            mb.box_yaw(V3::new(p1x, by1 + 2.1, p1z), 0.7, 2.2, 0.7, yaw, stone);
+            mb.box_yaw(V3::new(p1x, by1 + 4.55, p1z), 0.9, 0.35, 0.9, yaw, stone2);
+            mb.box_yaw(V3::new(p2x, by2 - 0.15, p2z), 0.85, 0.3, 0.85, yaw, stone2);
+            mb.box_yaw(V3::new(p2x, by2 + 2.1, p2z), 0.7, 2.2, 0.7, yaw, stone);
+            mb.box_yaw(V3::new(p2x, by2 + 4.55, p2z), 0.9, 0.35, 0.9, yaw, stone2);
+            // keystone arch lintel with a carved rune
+            mb.box_yaw(V3::new(mx, my + 4.4, mz), 3.6, 0.7, 0.85, yaw, stone);
+            mb.box_yaw(V3::new(mx, my + 4.4, mz + 0.45), 1.2, 0.35, 0.3, yaw, stone2);
+            mb.set_mat(MAT_EMISSIVE);
+            mb.box_yaw(V3::new(mx, my + 4.4, mz - 0.1), 0.6, 0.2, 0.12, yaw, rgba(0x9F7BFF, 1.0));
             mb.set_mat(0.0);
         }
         Kind::Camp => {
             let y = height_at(s.x, s.z);
             let tent = rgba(0x7A4E36, 1.0);
             let tent2 = rgba(0x5C6A42, 1.0);
+            let tent_dark = rgba(0x4A2E1F, 1.0);
+            let wood = rgba(0x5A3F2A, 1.0);
+            let stone = rgba(0x7A7A7E, 1.0);
             let (ax, az) = rot_local(s, -6.0, -2.0);
-            mb.cone(V3::new(ax, height_at(ax, az), az), 3.6, 4.2, 7, tent);
+            let ay = height_at(ax, az);
+            mb.set_mat(MAT_WOOD);
+            // tent poles
+            for k in 0..3 {
+                let a = k as f32 * 2.1;
+                let px = ax + a.cos() * 1.4;
+                let pz = az + a.sin() * 1.4;
+                mb.beam(V3::new(px, ay, pz), V3::new(ax, ay + 4.2, az), 0.12, wood);
+            }
+            mb.set_mat(MAT_LEAF);
+            mb.cone(V3::new(ax, ay, az), 3.6, 4.2, 7, tent);
+            // guy ropes
+            mb.set_mat(MAT_WOOD);
+            for k in 0..4 {
+                let a = k as f32 * 1.57;
+                let px = ax + a.cos() * 4.0;
+                let pz = az + a.sin() * 4.0;
+                let py = height_at(px, pz);
+                mb.beam(V3::new(ax + a.cos() * 3.2, ay + 1.6, az + a.sin() * 3.2), V3::new(px, py, pz), 0.05, wood);
+            }
             let (bx, bz) = rot_local(s, 6.0, 3.0);
-            mb.cone(V3::new(bx, height_at(bx, bz), bz), 3.2, 3.6, 7, tent2);
+            let by = height_at(bx, bz);
+            mb.set_mat(MAT_WOOD);
+            for k in 0..3 {
+                let a = k as f32 * 2.1;
+                let px = bx + a.cos() * 1.2;
+                let pz = bz + a.sin() * 1.2;
+                mb.beam(V3::new(px, by, pz), V3::new(bx, by + 3.6, bz), 0.10, wood);
+            }
+            mb.set_mat(MAT_LEAF);
+            mb.cone(V3::new(bx, by, bz), 3.2, 3.6, 7, tent2);
+            // fire pit with stone ring and embers
+            let (fx, fz) = rot_local(s, 0.0, 0.0);
+            let fy = height_at(fx, fz);
+            mb.set_mat(MAT_STONE);
+            for k in 0..8 {
+                let a = k as f32 * 0.785;
+                mb.box_yaw(V3::new(fx + a.cos() * 1.35, fy + 0.25, fz + a.sin() * 1.35), 0.35, 0.3, 0.35, yaw + a, stone);
+            }
+            // logs as seats
+            for k in 0..3 {
+                let a = k as f32 * 2.1 + 0.5;
+                let lx = fx + a.cos() * 3.2;
+                let lz = fz + a.sin() * 3.2;
+                let ly = height_at(lx, lz);
+                mb.set_mat(MAT_WOOD);
+                mb.beam(V3::new(lx - 1.0 * a.cos(), ly + 0.4, lz - 1.0 * a.sin()), V3::new(lx + 1.0 * a.cos(), ly + 0.4, lz + 1.0 * a.sin()), 0.22, tent_dark);
+            }
+            // crate
+            let (cx, cz) = rot_local(s, 4.0, -5.0);
+            let cy = height_at(cx, cz);
+            mb.set_mat(MAT_WOOD);
+            mb.box_yaw(V3::new(cx, cy + 0.5, cz), 0.7, 0.5, 0.7, yaw + 0.4, tent_dark);
+            mb.box_yaw(V3::new(cx, cy + 1.0, cz), 0.65, 0.06, 0.65, yaw + 0.4, wood);
+            // glowing fire
             let mut gl = MeshBuilder::new();
             gl.set_mat(MAT_EMISSIVE);
-            gl.ellipsoid(V3::new(s.x, y + 0.7, s.z), V3::splat(0.7), 6, 3, rgba(0xFF8A3A, 1.0), 0.0);
+            gl.ellipsoid(V3::new(fx, fy + 0.55, fz), V3::new(0.55, 0.75, 0.55), 6, 4, rgba(0xFF8A3A, 1.0), 0.0);
+            gl.ellipsoid(V3::new(fx, fy + 0.95, fz), V3::new(0.35, 0.55, 0.35), 5, 3, rgba(0xFFD27A, 1.0), 0.0);
+            gl.ellipsoid(V3::new(fx, fy + 0.2, fz), V3::new(0.85, 0.18, 0.85), 6, 2, rgba(0x444444, 0.6), 0.0);
             mb.append_mesh(gl);
+            mb.set_mat(0.0);
         }
     }
     // A ring of boulders around settlement pads as ground props.
