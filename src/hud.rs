@@ -559,6 +559,17 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         }
     }
 
+    // ---- FPS counter (refreshed every 3 seconds), beside the minimap ----
+    {
+        let (mx, my, _) = ui::minimap_rect(w, h);
+        let label = if g.fps > 0 { format!("FPS {}", g.fps) } else { "FPS --".to_string() };
+        let fw = ui::text_width_ui(&label, 8.0 * s);
+        let fx = mx - 8.0 * s - fw;
+        let fy = my + 5.0 * s;
+        ui.rounded_rect(fx - 6.0 * s, fy - 3.0 * s, fw + 12.0 * s, 14.0 * s, 6.0 * s, rgba(0x1E140C, 0.62));
+        ui.text_shadow(fx, fy, 8.0 * s, [0.72, 0.95, 0.82, 0.95], &label, false);
+    }
+
     // ---- minimap ----
     draw_minimap(g, ui);
 

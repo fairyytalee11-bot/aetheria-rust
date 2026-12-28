@@ -665,6 +665,10 @@ pub struct Game {
     rng: Rng64,
     pub os_paused: bool,
     pub quit_requested: bool,
+    /// Measured frames per second, refreshed every 3 seconds.
+    pub fps: u32,
+    fps_frames: u32,
+    fps_clock: std::time::Instant,
 }
 
 impl Game {
@@ -770,6 +774,9 @@ impl Game {
             rng: Rng64::new(epoch),
             os_paused: false,
             quit_requested: false,
+            fps: 0,
+            fps_frames: 0,
+            fps_clock: std::time::Instant::now(),
         };
         // Prepare the title backdrop with the classic world.
         g.install_world(0);
@@ -2482,6 +2489,14 @@ impl Game {
 
     pub fn update(&mut self, dt: f32) {
         let dt = clamp(dt, 0.0, 0.05);
+        // FPS counter: count real frames and report every 3 seconds.
+        self.fps_frames += 1;
+        let fps_elapsed = self.fps_clock.elapsed().as_secs_f32();
+        if fps_elapsed >= 3.0 {
+            self.fps = (self.fps_frames as f32 / fps_elapsed).round() as u32;
+            self.fps_frames = 0;
+            self.fps_clock = std::time::Instant::now();
+        }
         // Impact-frame hitstop: count down on real time, freeze gameplay time while active.
         self.hitstop = (self.hitstop - dt).max(0.0);
         self.cam_punch = damp(self.cam_punch, 0.0, 10.0, dt);

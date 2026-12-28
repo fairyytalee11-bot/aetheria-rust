@@ -4,8 +4,6 @@
 //! synthesis (sample by sample, saturated, stereo). The non-magic game sounds
 //! (jump, coin, click, ...) are short tonal stand-ins.
 
-use std::sync::Mutex;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sound {
     // Basic game sounds.
@@ -120,7 +118,12 @@ fn pget(l: &[f32], i: usize) -> f32 {
 /// Render one sound recipe into interleaved stereo samples at 44100 Hz.
 /// Port of the HTML `render(name)` function.
 pub fn render(recipe: &str) -> Vec<f32> {
-    const SR: f32 = 44100.0;
+    render_at(recipe, 44100.0)
+}
+
+/// Render one sound recipe at `sr` Hz into interleaved stereo samples.
+pub fn render_at(recipe: &str, sr: f32) -> Vec<f32> {
+    let sr = if sr.is_finite() && sr >= 8000.0 && sr <= 192000.0 { sr } else { 44100.0 };
     let tau = std::f32::consts::TAU;
     let mut layers: Vec<(char, Vec<f32>)> = Vec::new();
     for part in recipe.split(';') {
@@ -129,8 +132,16 @@ pub fn render(recipe: &str) -> Vec<f32> {
             continue;
         }
         let mut it = part.split(',');
-        let ty = it.next().unwrap_or("m").chars().next().unwrap_or('m');
-        let nums: Vec<f32> = it.map(|x| x.trim().parse::<f32>().unwrap_or(0.0)).collect();
+        // The type letter is glued to the first number, e.g. "n300,5000,.5":
+        // type = 'n', args = [300, 5000, .5].
+        let first = it.next().unwrap_or("m");
+        let ty = first.chars().next().unwrap_or('m');
+        let glued = &first[ty.len_utf8()..];
+        let mut nums: Vec<f32> = Vec::new();
+        if !glued.trim().is_empty() {
+            nums.push(glued.trim().parse::<f32>().unwrap_or(0.0));
+        }
+        nums.extend(it.map(|x| x.trim().parse::<f32>().unwrap_or(0.0)));
         layers.push((ty, nums));
     }
     let mut dur = 0.0f32;
@@ -143,7 +154,7 @@ pub fn render(recipe: &str) -> Vec<f32> {
         };
         dur = dur.max(d);
     }
-    let n = (dur * SR).ceil() as usize + 1;
+    let n = (dur * sr).ceil() as usize + 1;
     let mut out = vec![0.0f32; n * 2];
     let mut seed = 0x9E3779B97F4A7C15u64 ^ (recipe.len() as u64).wrapping_mul(0x100000001B3);
     let mut rnd = move || -> f32 {
@@ -161,8 +172,8 @@ pub fn render(recipe: &str) -> Vec<f32> {
             let at = if noise { pget(l, 4) } else if two { pget(l, 3) } else { pget(l, 4) };
             let amp = if noise { pget(l, 3) } else if two { pget(l, 2) } else { pget(l, 3) };
             let atk = if noise && pget(l, 5) > 0.0 { pget(l, 5) } else { 0.004 };
-            let count = (len * SR) as usize;
-            let off = (at * SR) as usize;
+            let count = (len * sr) as usize;
+            let off = (at * sr) as usize;
             let mut ph = 0.0f32;
             let mut lp = 0.0f32;
             let mut pop = 0.0f32;
@@ -171,7 +182,7 @@ pub fn render(recipe: &str) -> Vec<f32> {
                 if oi >= d.len() {
                     break;
                 }
-                let t = i as f32 / SR;
+                let t = i as f32 / sr;
                 let u = i as f32 / count.max(1) as f32;
                 let env = (1.0f32).min(t / atk) * (1.0 - u).powf(if noise && atk > 0.2 { 1.0 } else { 2.5 });
                 let mut v = 0.0f32;
@@ -180,13 +191,13 @@ pub fn render(recipe: &str) -> Vec<f32> {
                         let f0 = pget(l, 0);
                         let f1 = pget(l, 1);
                         let f = f0 * (f1 / f0).powf(u);
-                        lp += (1.0 - (-tau * f / SR).exp()) * (rnd() - lp);
+                        lp += (1.0 - (-tau * f / sr).exp()) * (rnd() - lp);
                         v = lp * 2.0;
                     }
                     'b' | 'g' => {
                         let f0 = pget(l, 0);
                         let f1 = pget(l, 1);
-                        ph += f0 * (f1 / f0).powf(u) * (1.0 + ch as f32 * 0.006) / SR;
+                        ph += f0 * (f1 / f0).powf(u) * (1.0 + ch as f32 * 0.006) / sr;
                         if *ty == 'b' {
                             v = (tau * ph).sin();
                         } else {
@@ -195,7 +206,7 @@ pub fn render(recipe: &str) -> Vec<f32> {
                         }
                     }
                     'k' => {
-                        if rnd() * 0.5 + 0.5 < pget(l, 0) / SR {
+                        if rnd() * 0.5 + 0.5 < pget(l, 0) / sr {
                             pop = rnd();
                         }
                         pop *= 0.985;
@@ -219,32 +230,27 @@ pub fn render(recipe: &str) -> Vec<f32> {
     out
 }
 
-static QUEUE: Mutex<Vec<Sound>> = Mutex::new(Vec::new());
-
-pub fn push(s: Sound) {
-    if let Ok(mut q) = QUEUE.lock() {
-        q.push(s);
-        if q.len() > 64 {
-            q.remove(0);
-        }
-    }
+/// Game-thread side: play a sound. The buffer is synthesized here (never in the
+/// audio callback) and handed to the mixer as a shared, immutable sample slice.
+#[cfg(target_os = "android")]
+pub fn play(s: Sound) {
+    backend::emit(s);
 }
 
-pub fn drain() -> Vec<Sound> {
-    if let Ok(mut q) = QUEUE.lock() {
-        std::mem::take(&mut *q)
-    } else {
-        Vec::new()
-    }
-}
+#[cfg(not(target_os = "android"))]
+pub fn play(_s: Sound) {}
 
 #[cfg(target_os = "android")]
 mod backend {
-    use super::{recipe, render, Sound};
+    use super::{recipe, render_at, Sound};
     use std::os::raw::{c_int, c_void};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::ptr;
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     static ENABLED: AtomicBool = AtomicBool::new(false);
+    /// Sample rate of the open stream, used to synthesize the sound buffers.
+    static SAMPLE_RATE: AtomicU32 = AtomicU32::new(44100);
 
     type AAudioStreamBuilder = c_void;
     type AAudioStream = c_void;
@@ -252,48 +258,74 @@ mod backend {
     #[link(name = "aaudio")]
     extern "C" {
         fn AAudio_createStreamBuilder(builder: *mut *mut AAudioStreamBuilder) -> c_int;
-        fn AAudioStreamBuilder_setDirection(builder: *mut AAudioStreamBuilder, direction: c_int) -> c_int;
-        fn AAudioStreamBuilder_setSharingMode(builder: *mut AAudioStreamBuilder, mode: c_int) -> c_int;
-        fn AAudioStreamBuilder_setPerformanceMode(builder: *mut AAudioStreamBuilder, mode: c_int) -> c_int;
-        fn AAudioStreamBuilder_setFormat(builder: *mut AAudioStreamBuilder, format: c_int) -> c_int;
-        fn AAudioStreamBuilder_setChannelCount(builder: *mut AAudioStreamBuilder, channels: c_int) -> c_int;
-        fn AAudioStreamBuilder_setSampleRate(builder: *mut AAudioStreamBuilder, rate: c_int) -> c_int;
+        fn AAudioStreamBuilder_setDirection(builder: *mut AAudioStreamBuilder, direction: c_int);
+        fn AAudioStreamBuilder_setSharingMode(builder: *mut AAudioStreamBuilder, mode: c_int);
+        fn AAudioStreamBuilder_setPerformanceMode(builder: *mut AAudioStreamBuilder, mode: c_int);
+        fn AAudioStreamBuilder_setFormat(builder: *mut AAudioStreamBuilder, format: c_int);
+        fn AAudioStreamBuilder_setChannelCount(builder: *mut AAudioStreamBuilder, channels: c_int);
+        fn AAudioStreamBuilder_setSampleRate(builder: *mut AAudioStreamBuilder, rate: c_int);
         fn AAudioStreamBuilder_setDataCallback(
             builder: *mut AAudioStreamBuilder,
             cb: extern "C" fn(*mut AAudioStream, *mut c_void, *mut c_void, c_int) -> c_int,
             user_data: *mut c_void,
-        ) -> c_int;
+        );
         fn AAudioStreamBuilder_openStream(builder: *mut AAudioStreamBuilder, stream: *mut *mut AAudioStream) -> c_int;
-        fn AAudioStream_requestStart(stream: *mut AAudioStream) -> c_int;
         fn AAudioStreamBuilder_delete(builder: *mut AAudioStreamBuilder) -> c_int;
+        fn AAudioStream_requestStart(stream: *mut AAudioStream) -> c_int;
+        fn AAudioStream_getSampleRate(stream: *mut AAudioStream) -> c_int;
     }
 
     const AAUDIO_DIRECTION_OUTPUT: c_int = 0;
     const AAUDIO_SHARING_MODE_SHARED: c_int = 0;
+    const AAUDIO_PERFORMANCE_MODE_NONE: c_int = 10;
     const AAUDIO_PERFORMANCE_MODE_LOW_LATENCY: c_int = 12;
-    const AAUDIO_FORMAT_PCM_FLOAT: c_int = 3;
+    /// aaudio_format_t::AAUDIO_FORMAT_PCM_FLOAT (2). Each frame is 2 x f32.
+    const AAUDIO_FORMAT_PCM_FLOAT: c_int = 2;
+    const AAUDIO_UNSPECIFIED: c_int = 0;
     const AAUDIO_OK: c_int = 0;
     const AAUDIO_CALLBACK_RESULT_CONTINUE: c_int = 0;
 
+    /// A playing sound: shared immutable stereo samples and the read position.
     struct Voice {
-        buf: usize,
+        buf: Arc<[f32]>,
         pos: usize,
     }
 
-    /// Rendered stereo buffers (lazily filled) and the sounds they belong to.
-    static mut BUFS: Vec<Vec<f32>> = Vec::new();
-    static mut KEYS: Vec<Sound> = Vec::new();
-    static mut ACTIVE: Vec<Voice> = Vec::new();
-    static AUDIO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Active voices. The callback uses `try_lock` and only mixes, so it never
+    /// blocks, allocates or frees memory on the audio thread.
+    static VOICES: Mutex<Vec<Voice>> = Mutex::new(Vec::new());
+    /// Rendered sound buffers, filled on the game thread.
+    static CACHE: Mutex<Vec<(Sound, Arc<[f32]>)>> = Mutex::new(Vec::new());
+    /// Keeps the stream pointer valid for the process lifetime.
+    static STREAM: AtomicUsize = AtomicUsize::new(0);
 
-    fn buffer_for(s: Sound) -> usize {
-        unsafe {
-            if let Some(i) = KEYS.iter().position(|k| *k == s) {
-                return i;
+    fn buffer_for(s: Sound, sr: f32) -> Arc<[f32]> {
+        if let Ok(mut cache) = CACHE.lock() {
+            if let Some((_, buf)) = cache.iter().find(|(k, _)| *k == s) {
+                return buf.clone();
             }
-            BUFS.push(render(recipe(s)));
-            KEYS.push(s);
-            BUFS.len() - 1
+            let buf: Arc<[f32]> = Arc::from(render_at(recipe(s), sr));
+            cache.push((s, buf.clone()));
+            return buf;
+        }
+        Arc::from(Vec::<f32>::new())
+    }
+
+    /// Queue one sound on the game thread. Synthesis happens here, not in the callback.
+    pub fn emit(s: Sound) {
+        if !ENABLED.load(Ordering::Relaxed) {
+            return;
+        }
+        let sr = SAMPLE_RATE.load(Ordering::Relaxed) as f32;
+        let buf = buffer_for(s, sr);
+        if buf.len() < 2 {
+            return;
+        }
+        if let Ok(mut voices) = VOICES.lock() {
+            voices.push(Voice { buf, pos: 0 });
+            while voices.len() > 24 {
+                voices.remove(0);
+            }
         }
     }
 
@@ -305,83 +337,84 @@ mod backend {
     ) -> c_int {
         let out = audio_data as *mut f32;
         let frames = num_frames.max(0) as usize;
-        for i in 0..(frames * 2) {
-            unsafe { *out.add(i) = 0.0; }
+        if out.is_null() || frames == 0 {
+            return AAUDIO_CALLBACK_RESULT_CONTINUE;
         }
-        let queued = super::drain();
-        if !queued.is_empty() {
-            if let Ok(_g) = AUDIO_LOCK.lock() {
-                for s in queued {
-                    let bi = buffer_for(s);
-                    unsafe {
-                        ACTIVE.push(Voice { buf: bi, pos: 0 });
-                        if ACTIVE.len() > 24 {
-                            ACTIVE.remove(0);
-                        }
-                    }
-                }
+        let samples = frames * 2;
+        unsafe { ptr::write_bytes(out, 0, samples) };
+        if let Ok(mut voices) = VOICES.try_lock() {
+            if voices.is_empty() {
+                return AAUDIO_CALLBACK_RESULT_CONTINUE;
             }
-        }
-        if let Ok(_g) = AUDIO_LOCK.lock() {
             for f in 0..frames {
                 let mut l = 0.0f32;
                 let mut r = 0.0f32;
                 let mut i = 0;
-                while i < unsafe { ACTIVE.len() } {
-                    let v = unsafe { &mut ACTIVE[i] };
-                    let len = unsafe { BUFS[v.buf].len() / 2 };
+                while i < voices.len() {
+                    let v = &mut voices[i];
+                    let len = v.buf.len() / 2;
                     if v.pos >= len {
-                        unsafe { ACTIVE.remove(i); }
+                        voices.remove(i);
                         continue;
                     }
-                    unsafe {
-                        l += BUFS[v.buf][v.pos * 2];
-                        r += BUFS[v.buf][v.pos * 2 + 1];
-                    }
+                    l += v.buf[v.pos * 2];
+                    r += v.buf[v.pos * 2 + 1];
                     v.pos += 1;
                     i += 1;
                 }
-                let l = (l * 0.85).clamp(-0.95, 0.95);
-                let r = (r * 0.85).clamp(-0.95, 0.95);
                 unsafe {
-                    *out.add(f * 2) = l;
-                    *out.add(f * 2 + 1) = r;
+                    *out.add(f * 2) = (l * 0.85).clamp(-0.95, 0.95);
+                    *out.add(f * 2 + 1) = (r * 0.85).clamp(-0.95, 0.95);
                 }
             }
         }
         AAUDIO_CALLBACK_RESULT_CONTINUE
     }
 
+    unsafe fn open(perf_mode: c_int, rate: c_int) -> Option<*mut AAudioStream> {
+        let mut builder: *mut AAudioStreamBuilder = ptr::null_mut();
+        if AAudio_createStreamBuilder(&mut builder) != AAUDIO_OK || builder.is_null() {
+            return None;
+        }
+        AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
+        AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
+        AAudioStreamBuilder_setPerformanceMode(builder, perf_mode);
+        AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
+        AAudioStreamBuilder_setChannelCount(builder, 2);
+        AAudioStreamBuilder_setSampleRate(builder, rate);
+        AAudioStreamBuilder_setDataCallback(builder, data_callback, ptr::null_mut());
+        let mut stream: *mut AAudioStream = ptr::null_mut();
+        let res = AAudioStreamBuilder_openStream(builder, &mut stream);
+        AAudioStreamBuilder_delete(builder);
+        if res != AAUDIO_OK || stream.is_null() {
+            return None;
+        }
+        Some(stream)
+    }
+
     pub fn init() {
         unsafe {
-            let mut builder: *mut AAudioStreamBuilder = std::ptr::null_mut();
-            if AAudio_createStreamBuilder(&mut builder) != AAUDIO_OK || builder.is_null() {
+            // Prefer low latency at 48 kHz; fall back to a normal stream at the device rate.
+            let stream = open(AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 48000)
+                .or_else(|| open(AAUDIO_PERFORMANCE_MODE_NONE, AAUDIO_UNSPECIFIED));
+            let Some(stream) = stream else {
+                crate::android::log("audio: AAudio stream open failed");
                 return;
+            };
+            let sr = AAudioStream_getSampleRate(stream);
+            if sr >= 8000 {
+                SAMPLE_RATE.store(sr as u32, Ordering::Relaxed);
             }
-            AAudioStreamBuilder_setDirection(builder, AAUDIO_DIRECTION_OUTPUT);
-            AAudioStreamBuilder_setSharingMode(builder, AAUDIO_SHARING_MODE_SHARED);
-            AAudioStreamBuilder_setPerformanceMode(builder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
-            AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
-            AAudioStreamBuilder_setChannelCount(builder, 2);
-            AAudioStreamBuilder_setSampleRate(builder, 44100);
-            AAudioStreamBuilder_setDataCallback(builder, data_callback, std::ptr::null_mut());
-
-            let mut stream: *mut AAudioStream = std::ptr::null_mut();
-            if AAudioStreamBuilder_openStream(builder, &mut stream) != AAUDIO_OK || stream.is_null() {
-                AAudioStreamBuilder_delete(builder);
-                return;
-            }
-            AAudioStreamBuilder_delete(builder);
             if AAudioStream_requestStart(stream) != AAUDIO_OK {
+                crate::android::log("audio: AAudio start failed");
                 return;
             }
+            STREAM.store(stream as usize, Ordering::Relaxed);
             ENABLED.store(true, Ordering::Relaxed);
+            crate::android::log(&format!("audio: AAudio started at {} Hz", SAMPLE_RATE.load(Ordering::Relaxed)));
         }
     }
 
-    pub fn is_enabled() -> bool {
-        ENABLED.load(Ordering::Relaxed)
-    }
 }
 
 #[cfg(target_os = "android")]
@@ -391,13 +424,3 @@ pub fn init() {
 
 #[cfg(not(target_os = "android"))]
 pub fn init() {}
-
-#[cfg(target_os = "android")]
-pub fn play(s: Sound) {
-    if backend::is_enabled() {
-        push(s);
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-pub fn play(_s: Sound) {}
