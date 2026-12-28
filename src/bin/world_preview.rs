@@ -344,7 +344,7 @@ fn main() {
     let sky_len = sky.v.len();
 
     // world
-    let (opaque, alpha, glow) = aetheria::render::debug_frame_vertices(&g);
+    let (opaque, alpha, glow, distant) = aetheria::render::debug_frame_vertices(&g);
     let pal = g.sky;
     let vp = g.view_proj;
     let cam = g.cam_pos;
@@ -361,7 +361,8 @@ fn main() {
         Some((x, y, c[3]))
     };
     let tm = g.time;
-    let shade = |pos: V3, norm: V3, c: [f32; 4], mat: f32, uv: [f32; 2]| -> [f32; 4] {
+    let shade_with = |fog0: f32, fog1: f32| {
+    move |pos: V3, norm: V3, c: [f32; 4], mat: f32, uv: [f32; 2]| -> [f32; 4] {
         // Distance culling for grass (13) and detail (14): mirror the fragment shader discard.
         let horiz = ((pos.x - cam.x).powi(2) + (pos.z - cam.z).powi(2)).sqrt();
         if mat > 12.5 && mat < 13.5 && horiz > cull_grass {
@@ -403,11 +404,13 @@ fn main() {
         if mat > 10.5 && mat < 11.5 {
             let (u, v) = (uv[0], uv[1]);
             let streak = (v * 7.0 - tm * 1.9 + (u * 31.0 + tm * 0.4).sin() * 0.8).rem_euclid(1.0);
-            let edge = sstep(0.0, 0.28, u) * sstep(0.0, 0.28, 1.0 - u);
+            let edge = sstep(0.0, 0.32, u) * sstep(0.0, 0.32, 1.0 - u);
             let s = (u * 46.0 + tm * 0.4).sin() * 0.5 + 0.6;
-            let fall = sstep(0.0, 0.06, v) * (1.0 - sstep(0.80, 1.0, v) * 0.5);
-            let k = (streak * 0.6 + 0.4) * s * edge * fall;
-            return [0.75 * k * c[0], 0.92 * k * c[1], 1.0 * k * c[2], edge * 0.85 * c[3]];
+            let fall = sstep(0.0, 0.07, v) * (1.0 - sstep(0.22, 0.80, v) * 0.95);
+            let dist = ((pos.x - cam.x).powi(2) + (pos.y - cam.y).powi(2) + (pos.z - cam.z).powi(2)).sqrt();
+            let near = 1.0 - sstep(180.0, 420.0, dist);
+            let k = (streak * 0.60 + 0.40) * s * edge * fall * near;
+            return [0.76 * k * c[0], 0.92 * k * c[1], 1.0 * k * c[2], edge * fall * near * 0.80 * c[3]];
         }
         if mat > 15.5 {
             // characters: soft wrap light with a cool sky rim, no ground grain
@@ -544,7 +547,10 @@ fn main() {
             col[k] = col[k] * (1.0 - f) + pal.fog[k] * f;
         }
         [col[0], col[1], col[2], c[3]]
+    }
     };
+    let shade = shade_with(fog0, fog1);
+    let shade_far = shade_with(700.0, 2600.0);
     let make = |t: &[aetheria::mesh::WorldVertex]| -> Option<[WorldV; 3]> {
         // Skip triangles that the GPU shader would discard (grass / detail distance).
         let mv = t[0].mat;
@@ -566,6 +572,12 @@ fn main() {
     for t in opaque.chunks_exact(3) {
         if let Some(p) = make(t) {
             cv.fill_tri_px(&p, true, false, &shade);
+        }
+    }
+    // Distant sky islands use the far-sky fog (700..2600 m) like the device pass.
+    for t in distant.chunks_exact(3) {
+        if let Some(p) = make(t) {
+            cv.fill_tri_px(&p, true, false, &shade_far);
         }
     }
     for t in alpha.chunks_exact(3) {

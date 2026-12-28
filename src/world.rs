@@ -916,19 +916,26 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
         _ => rgba(0xEADBBA, 1.0),
     };
     let wall_dark = rgba(0x7E6B54, 1.0);
+    let stone = rgba(0xA59780, 1.0);
     let wood = rgba(0x4A3223, 1.0);
+    let wood_light = rgba(0x6E4E35, 1.0);
     let roof = rgba(ROOF_COLORS[(style as usize) % ROOF_COLORS.len()], 1.0);
     let roof_dark = shade(roof, 0.70);
     let win = rgba(0xFFD27A, 1.0);
+    let leaf = rgba(0x3E7A3A, 1.0);
     let (s, c) = yaw.sin_cos();
     let loc = |lx: f32, lz: f32| V3::new(x + lx * c + lz * s, y, z - lx * s + lz * c);
     let bx = |mb: &mut MeshBuilder, lx: f32, lz: f32, wy: f32, ax: f32, ay: f32, az: f32, col: [f32; 4]| {
         let p = loc(lx, lz);
         mb.box_yaw(V3::new(p.x, wy, p.z), ax, ay, az, yaw, col);
     };
-    // stone plinth and timber-framed ground floor
+    // stone plinth, corner quoins and timber-framed ground floor
     mb.set_mat(MAT_STONE);
     bx(mb, 0.0, 0.0, y + 0.28, hx + 0.16, 0.28, hz + 0.16, wall_dark);
+    for sx in [-1.0f32, 1.0] {
+        bx(mb, sx * (hx + 0.10), hz + 0.10, y + 0.78, 0.20, 0.40, 0.20, stone);
+        bx(mb, sx * (hx + 0.10), -hz - 0.10, y + 0.78, 0.20, 0.40, 0.20, stone);
+    }
     mb.set_mat(MAT_PLASTER);
     bx(mb, 0.0, 0.0, y + 1.50, hx, 1.30, hz, wall);
     mb.set_mat(MAT_WOOD);
@@ -937,6 +944,10 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
             bx(mb, sx * hx, sz * hz, y + 1.50, 0.17, 1.30, 0.17, wood);
         }
         bx(mb, sx * hx, 0.0, y + 1.50, 0.13, 1.30, 0.13, wood);
+    }
+    // horizontal timber band under the jetty
+    for sz in [-1.0f32, 1.0] {
+        bx(mb, 0.0, sz * (hz + 0.03), y + 2.70, hx + 0.04, 0.09, 0.07, wood);
     }
     // jettied upper floor that overhangs the ground floor
     let ux = hx * 1.07;
@@ -951,10 +962,62 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
         bx(mb, sx * 0.45 * ux, uz + 0.07, y + 3.52, 0.10, 0.72, 0.06, wood);
         bx(mb, sx * 0.45 * ux, -uz - 0.07, y + 3.52, 0.10, 0.72, 0.06, wood);
     }
-    // door with stone lintel
+    // door with stone jambs, lintel, step, a raised panel and a brass handle
     bx(mb, 0.0, hz + 0.07, y + 0.98, 0.62, 0.98, 0.08, wood);
+    bx(mb, 0.0, hz + 0.11, y + 1.12, 0.44, 0.62, 0.04, wood_light);
     mb.set_mat(MAT_STONE);
-    bx(mb, 0.0, hz + 0.10, y + 1.98, 0.78, 0.10, 0.10, wall_dark);
+    bx(mb, 0.0, hz + 0.10, y + 2.02, 0.86, 0.11, 0.12, wall_dark);
+    for sx in [-1.0f32, 1.0] {
+        bx(mb, sx * 0.76, hz + 0.10, y + 1.00, 0.13, 1.00, 0.12, stone);
+    }
+    bx(mb, 0.0, hz + 0.36, y + 0.14, 0.86, 0.14, 0.30, stone);
+    mb.set_mat(MAT_EMISSIVE);
+    bx(mb, 0.30, hz + 0.16, y + 0.98, 0.05, 0.05, 0.035, rgba(0xE8B84E, 1.0));
+    // timber window frames and sills, front, back and sides
+    mb.set_mat(MAT_WOOD);
+    for sx in [-0.60f32, 0.60] {
+        for zz in [hz + 0.08, -hz - 0.08] {
+            bx(mb, sx * hx, zz, y + 1.86, 0.48, 0.08, 0.11, wood);
+            bx(mb, sx * hx, zz, y + 0.99, 0.50, 0.07, 0.12, wood_light);
+            for ox in [-0.45f32, 0.45] {
+                bx(mb, sx * hx + ox, zz, y + 1.42, 0.075, 0.46, 0.11, wood);
+            }
+        }
+        for zz in [uz + 0.08, -uz - 0.08] {
+            bx(mb, sx * ux, zz, y + 4.04, 0.56, 0.08, 0.11, wood);
+            bx(mb, sx * ux, zz, y + 3.08, 0.58, 0.07, 0.12, wood_light);
+            for ox in [-0.53f32, 0.53] {
+                bx(mb, sx * ux + ox, zz, y + 3.56, 0.075, 0.52, 0.11, wood);
+            }
+        }
+    }
+    for sz in [-0.55f32, 0.55] {
+        for sx in [-1.0f32, 1.0] {
+            bx(mb, sx * (ux + 0.08), sz * uz, y + 4.04, 0.11, 0.08, 0.50, wood);
+            bx(mb, sx * (ux + 0.08), sz * uz, y + 3.08, 0.11, 0.07, 0.52, wood_light);
+            for o in [-0.46f32, 0.46] {
+                bx(mb, sx * (ux + 0.08), sz * uz + o, y + 3.56, 0.11, 0.52, 0.075, wood);
+            }
+        }
+    }
+    // flower boxes under the front windows
+    let bloom = if style % 2 == 0 { rgba(0xFF8FB4, 1.0) } else { rgba(0xFFD964, 1.0) };
+    for sx in [-0.60f32, 0.60] {
+        bx(mb, sx * hx, hz + 0.21, y + 0.84, 0.44, 0.10, 0.13, wood);
+        bx(mb, sx * ux, uz + 0.21, y + 2.90, 0.50, 0.10, 0.13, wood);
+    }
+    mb.set_mat(MAT_LEAF);
+    for sx in [-0.60f32, 0.60] {
+        bx(mb, sx * hx, hz + 0.21, y + 0.98, 0.38, 0.09, 0.10, leaf);
+        bx(mb, sx * ux, uz + 0.21, y + 3.04, 0.44, 0.09, 0.10, leaf);
+    }
+    mb.set_mat(MAT_DETAIL);
+    for sx in [-0.60f32, 0.60] {
+        for ox in [-0.26f32, 0.0, 0.26] {
+            bx(mb, sx * hx + ox, hz + 0.23, y + 1.09, 0.065, 0.065, 0.065, bloom);
+            bx(mb, sx * ux + ox, uz + 0.23, y + 3.15, 0.065, 0.065, 0.065, bloom);
+        }
+    }
     // warm lit windows: ground floor and upper floor, front, back and sides
     mb.set_mat(MAT_EMISSIVE);
     for sx in [-0.60f32, 0.60] {
@@ -967,10 +1030,37 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
         bx(mb, ux + 0.08, sz * uz, y + 3.56, 0.07, 0.44, 0.40, win);
         bx(mb, -ux - 0.08, sz * uz, y + 3.56, 0.07, 0.44, 0.40, win);
     }
-    // steep slate roof with an overhanging eave and a ridge cap
+    // dark mullions that split each lit pane into two
+    mb.set_mat(MAT_WOOD);
+    for sx in [-0.60f32, 0.60] {
+        bx(mb, sx * hx, hz + 0.085, y + 1.42, 0.04, 0.40, 0.08, wood);
+        bx(mb, sx * hx, -hz - 0.085, y + 1.42, 0.04, 0.40, 0.08, wood);
+        bx(mb, sx * ux, uz + 0.085, y + 3.56, 0.045, 0.46, 0.08, wood);
+        bx(mb, sx * ux, -uz - 0.085, y + 3.56, 0.045, 0.46, 0.08, wood);
+    }
+    for sz in [-0.55f32, 0.55] {
+        bx(mb, ux + 0.085, sz * uz, y + 3.56, 0.08, 0.46, 0.045, wood);
+        bx(mb, -ux - 0.085, sz * uz, y + 3.56, 0.08, 0.46, 0.045, wood);
+    }
+    // steep slate roof with an overhanging eave, hip trim and a gold finial
+    let eave_x = ux + 0.75;
+    let eave_z = uz + 0.75;
+    let roof_h = 2.9 + hx * 0.16;
     mb.set_mat(MAT_ROOF);
-    mb.pyramid(V3::new(x, y + 4.22, z), ux + 0.75, uz + 0.75, 2.9 + hx * 0.16, roof);
-    mb.box_yaw(V3::new(x, y + 4.26, z), ux + 0.78, 0.09, uz + 0.78, yaw, roof_dark);
+    mb.pyramid(V3::new(x, y + 4.22, z), eave_x, eave_z, roof_h, roof);
+    mb.box_yaw(V3::new(x, y + 4.26, z), eave_x + 0.03, 0.09, eave_z + 0.03, yaw, roof_dark);
+    let apex_y = y + 4.22 + roof_h;
+    mb.cone(V3::new(x, apex_y - 0.25, z), 0.20, 0.80, 6, rgba(0xD8B25A, 1.0));
+    mb.set_mat(0.0);
+    mb.ellipsoid(V3::new(x, apex_y + 0.58, z), V3::new(0.17, 0.17, 0.17), 6, 3, rgba(0xF2CF72, 1.0), 0.0);
+    // wooden hip boards along the four roof corners
+    mb.set_mat(MAT_WOOD);
+    for sx in [-1.0f32, 1.0] {
+        for sz in [-1.0f32, 1.0] {
+            let c0 = loc(sx * eave_x * 0.90, sz * eave_z * 0.90);
+            mb.beam(V3::new(c0.x, y + 4.32, c0.z), V3::new(x, apex_y - 0.04, z), 0.085, wood);
+        }
+    }
     // front dormer
     let p = loc(0.0, uz * 0.52);
     let dy = y + 4.9;
@@ -978,20 +1068,59 @@ fn add_house(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, hx: f32, hz: f32, yaw
     mb.box_yaw(V3::new(p.x, dy, p.z), 0.55, 0.55, 0.50, yaw, wall);
     mb.set_mat(MAT_ROOF);
     mb.pyramid(V3::new(p.x, dy + 0.55, p.z), 0.78, 0.68, 0.85, roof_dark);
+    mb.set_mat(MAT_WOOD);
+    mb.box_yaw(V3::new(p.x, dy - 0.10, p.z + 0.02), 0.52, 0.06, 0.52, yaw, wood_light);
     mb.set_mat(MAT_EMISSIVE);
     let p = loc(0.0, uz * 0.52 + 0.52);
     mb.box_yaw(V3::new(p.x, dy, p.z), 0.28, 0.30, 0.06, yaw, win);
-    // stone chimney
+    // stone chimney with a banded shaft, a cap and a dark flue
     mb.set_mat(MAT_STONE);
     let p = loc(hx * 0.55, -hz * 0.35);
     mb.box_yaw(V3::new(p.x, y + 6.3, p.z), 0.36, 1.6, 0.36, yaw, wall_dark);
+    mb.box_yaw(V3::new(p.x, y + 6.95, p.z), 0.43, 0.12, 0.43, yaw, stone);
     mb.set_mat(MAT_ROOF);
-    mb.box_yaw(V3::new(p.x, y + 7.95, p.z), 0.46, 0.14, 0.46, yaw, roof_dark);
+    mb.box_yaw(V3::new(p.x, y + 7.95, p.z), 0.48, 0.14, 0.48, yaw, roof_dark);
+    mb.set_mat(0.0);
+    mb.box_yaw(V3::new(p.x, y + 8.12, p.z), 0.27, 0.03, 0.27, yaw, rgba(0x241C18, 1.0));
+    // a low yard fence with a gate gap in front of the door
+    add_yard_fence(mb, &loc, yaw, hz, hx);
     // some houses carry a round corner tower with a tall conical roof
     if style % 2 == 1 {
         let p = loc(-hx * 1.02, -hz * 0.85);
         let ty = height_at(p.x, p.z) - 0.2;
         add_tower(mb, p.x, p.z, ty, 1.7, 7.6, 3.4, roof);
+    }
+    mb.set_mat(0.0);
+}
+
+/// Low timber fence along the front of a house, with posts, caps, two rails and a gate gap.
+fn add_yard_fence(mb: &mut MeshBuilder, loc: &dyn Fn(f32, f32) -> V3, yaw: f32, hz: f32, hx: f32) {
+    let wood = rgba(0x6E4E35, 1.0);
+    let wood_dark = rgba(0x4A3223, 1.0);
+    let fz = hz + 2.5;
+    mb.set_mat(MAT_WOOD);
+    for sgn in [-1.0f32, 1.0] {
+        let x0 = sgn * 1.0;
+        let x1 = sgn * (hx + 1.0);
+        let n = 4;
+        for k in 0..=n {
+            let t = k as f32 / n as f32;
+            let p = loc(x0 + (x1 - x0) * t, fz);
+            let gy = height_at(p.x, p.z);
+            mb.box_yaw(V3::new(p.x, gy + 0.55, p.z), 0.09, 0.62, 0.09, yaw, wood_dark);
+            mb.box_yaw(V3::new(p.x, gy + 1.20, p.z), 0.14, 0.06, 0.14, yaw, wood);
+            if k < n {
+                let p2 = loc(x0 + (x1 - x0) * ((k + 1) as f32 / n as f32), fz);
+                let gy2 = height_at(p2.x, p2.z);
+                let mx = (p.x + p2.x) * 0.5;
+                let mz = (p.z + p2.z) * 0.5;
+                let my = (gy + gy2) * 0.5;
+                let half = (p2.x - p.x).hypot(p2.z - p.z) * 0.5 + 0.05;
+                let fyaw = -(p2.z - p.z).atan2(p2.x - p.x);
+                mb.box_yaw(V3::new(mx, my + 0.88, mz), half, 0.055, 0.05, fyaw, wood);
+                mb.box_yaw(V3::new(mx, my + 0.46, mz), half, 0.055, 0.05, fyaw, wood);
+            }
+        }
     }
     mb.set_mat(0.0);
 }
@@ -1003,22 +1132,43 @@ fn add_tower(mb: &mut MeshBuilder, x: f32, z: f32, y: f32, radius: f32, height: 
     let wood = rgba(0x4A3223, 1.0);
     let win = rgba(0xFFD27A, 1.0);
     let roof_dark = shade(roof_col, 0.72);
+    let stone_light = rgba(0xE0D6BF, 1.0);
     mb.set_mat(MAT_STONE);
     mb.prism(V3::new(x, y - 0.6, z), radius * 1.10, radius, height + 0.6, 12, stone);
     mb.prism(V3::new(x, y - 0.2, z), radius * 1.18, radius * 1.15, 1.3, 12, stone_dark);
+    // mid-height string course that breaks up the tall stone shaft
+    mb.prism(V3::new(x, y + height * 0.52, z), radius * 1.09, radius * 1.09, 0.42, 12, stone_light);
     mb.prism(V3::new(x, y + height - 1.3, z), radius * 1.16, radius * 1.16, 1.3, 12, stone_dark);
     mb.set_mat(MAT_WOOD);
     mb.prism(V3::new(x, y + height, z), radius * 1.26, radius * 1.10, 0.55, 12, wood);
     mb.set_mat(MAT_ROOF);
     mb.cone(V3::new(x, y + height + 0.5, z), radius * 1.36, roof_h, 12, roof_col);
     mb.prism(V3::new(x, y + height + 0.4, z), radius * 1.40, radius * 1.36, 0.22, 12, roof_dark);
+    // gold finial at the cone tip
+    mb.set_mat(0.0);
+    mb.ellipsoid(V3::new(x, y + height + 0.5 + roof_h + 0.18, z), V3::new(radius * 0.10, radius * 0.10, radius * 0.10), 6, 3, rgba(0xF2CF72, 1.0), 0.0);
+    // timber door with a stone lintel on the +X face, near the ground
+    mb.set_mat(MAT_WOOD);
+    let dx = x + radius * 1.04;
+    mb.box_yaw(V3::new(dx, y + 1.35, z), 0.14, 1.35, radius * 0.34, 0.0, wood);
+    mb.set_mat(MAT_STONE);
+    mb.box_yaw(V3::new(dx + 0.05, y + 2.82, z), 0.20, 0.16, radius * 0.46, 0.0, stone_dark);
+    // warm windows in timber frames, evenly spaced around the shaft
+    mb.set_mat(MAT_WOOD);
+    for k in 0..3 {
+        let a = k as f32 * 2.1 + radius;
+        let wy = y + height * (0.42 + 0.17 * k as f32);
+        let wx = x + a.cos() * radius * 0.94;
+        let wz = z + a.sin() * radius * 0.94;
+        mb.box_yaw(V3::new(wx, wy, wz), 0.44, 0.72, 0.08, -a + std::f32::consts::FRAC_PI_2, wood);
+    }
     mb.set_mat(MAT_EMISSIVE);
     for k in 0..3 {
         let a = k as f32 * 2.1 + radius;
         let wy = y + height * (0.42 + 0.17 * k as f32);
-        let wx = x + a.cos() * radius * 0.96;
-        let wz = z + a.sin() * radius * 0.96;
-        mb.box_yaw(V3::new(wx, wy, wz), 0.30, 0.55, 0.10, -a + std::f32::consts::FRAC_PI_2, win);
+        let wx = x + a.cos() * radius * 0.98;
+        let wz = z + a.sin() * radius * 0.98;
+        mb.box_yaw(V3::new(wx, wy, wz), 0.28, 0.55, 0.10, -a + std::f32::consts::FRAC_PI_2, win);
     }
     mb.set_mat(0.0);
 }
@@ -1244,6 +1394,29 @@ fn add_site_landmark(mb: &mut MeshBuilder, s: &Site) {
             mb.append_mesh(gl);
         }
     }
+    // A ring of boulders around settlement pads as ground props.
+    if matches!(s.kind, Kind::Village | Kind::Capital | Kind::Camp) {
+        let rock = rgba(0x8A857C, 1.0);
+        let rock2 = rgba(0x6B665F, 1.0);
+        for k in 0..4 {
+            let a = k as f32 * 1.571 + s.rot + 0.6;
+            let d = 11.5 + 1.3 * ((k * 5) % 3) as f32;
+            let bx = s.pad_x + a.cos() * d;
+            let bz = s.pad_z + a.sin() * d;
+            let by = height_at(bx, bz);
+            let rr = 0.58 + 0.24 * ((k * 7) % 4) as f32 / 3.0;
+            mb.set_mat(MAT_ROCK);
+            mb.ellipsoid(V3::new(bx, by + rr * 0.30, bz), V3::new(rr * 1.15, rr * 0.70, rr), 6, 4, if k % 2 == 0 { rock } else { rock2 }, a);
+            let (q2, r2) = (bx + rr * 0.95 * a.cos(), bz + rr * 0.95 * a.sin());
+            let qy = height_at(q2, r2);
+            mb.ellipsoid(V3::new(q2, qy + rr * 0.16, r2), V3::new(rr * 0.52, rr * 0.42, rr * 0.56), 5, 3, rock2, a + 0.6);
+            if k % 2 == 1 {
+                mb.set_mat(MAT_LEAF);
+                mb.ellipsoid(V3::new(bx - rr * 0.4, by + rr * 0.36, bz + rr * 0.5), V3::new(rr * 0.40, rr * 0.20, rr * 0.40), 5, 3, rgba(0x4E8A32, 1.0), a);
+            }
+        }
+        mb.set_mat(0.0);
+    }
     // Every site gets a glowing waypoint beacon on its pad.
     add_crystal_beacon(mb, s.pad_x, s.pad_z, matches!(s.kind, Kind::Tree | Kind::Legendary | Kind::Capital));
 }
@@ -1434,10 +1607,25 @@ pub fn build_chunk(cx: i32, cz: i32) -> MeshData {
             if slope < 0.62 && h3 < forest_p {
                 add_tree(&mut mb, wx, wz, h - 0.15, biome, h4, (cx.wrapping_mul(73856093) ^ cz.wrapping_mul(19349663) ^ (i * 31 + j * 17) as i32));
             } else if slope < 0.8 && h3 > 0.90 && h3 < 0.955 {
+                // boulder cluster: one big rock with two smaller stones and a snow cap in the snow
                 let rr = 0.5 + h4 * 1.1;
-                let rock = if biome == Biome::Snow { rgba(0x9AA0A8, 1.0) } else { rgba(0x777571, 1.0) };
+                let snow = biome == Biome::Snow;
+                let rock = if snow { rgba(0x9AA0A8, 1.0) } else { rgba(0x827E77, 1.0) };
+                let rock_dark = shade(if snow { rgba(0x7F858D, 1.0) } else { rgba(0x625E59, 1.0) }, 1.0);
                 mb.set_mat(MAT_ROCK);
-                mb.ellipsoid(V3::new(wx, h + rr * 0.35, wz), V3::new(rr, rr * 0.72, rr * 1.1), 6, 4, rock, h4 * 6.0);
+                mb.ellipsoid(V3::new(wx, h + rr * 0.32, wz), V3::new(rr * 1.06, rr * 0.70, rr * 1.14), 6, 4, rock, h4 * 6.0);
+                for k in 0..2 {
+                    let a = h4 * 9.0 + k as f32 * 2.5;
+                    let d = rr * (1.15 + 0.42 * k as f32);
+                    let x2 = wx + a.cos() * d;
+                    let z2 = wz + a.sin() * d;
+                    let h2 = height_at(x2, z2);
+                    let r2 = rr * (0.48 - 0.14 * k as f32);
+                    mb.ellipsoid(V3::new(x2, h2 + r2 * 0.30, z2), V3::new(r2 * 1.1, r2 * 0.75, r2), 5, 3, if k == 0 { rock_dark } else { rock }, a);
+                }
+                if snow {
+                    mb.ellipsoid(V3::new(wx, h + rr * 0.72, wz), V3::new(rr * 0.82, rr * 0.24, rr * 0.90), 6, 3, rgba(0xEEF4FA, 1.0), h4 * 6.0);
+                }
                 mb.set_mat(0.0);
             } else if biome == Biome::Meadow && h3 > 0.65 && h3 < 0.73 {
                 // flower patch (tiny unlit dots)
@@ -1594,14 +1782,14 @@ pub fn add_waterfalls(out: &mut Vec<crate::mesh::WorldVertex>, cam_right: V3, x:
             let iz = (b as f32 + 0.2 + hash2(a, b, 9003) * 0.6) * CELL;
             let iy = 150.0 + hash2(a, b, 9004) * 120.0;
             let r = 26.0 + hash2(a, b, 9005) * 30.0;
-            if ((ix - x).powi(2) + (iz - z).powi(2)).sqrt() > 1100.0 {
+            if ((ix - x).powi(2) + (iz - z).powi(2)).sqrt() > 460.0 {
                 continue;
             }
             let wa = hash2(a, b, 9030) * std::f32::consts::TAU;
             let out_dir = V3::new(wa.cos(), 0.0, wa.sin());
             let tang = V3::new(-wa.sin(), 0.0, wa.cos());
             let top = V3::new(ix + out_dir.x * r * 0.88, iy - r * 0.02, iz + out_dir.z * r * 0.88);
-            let len = r * 1.55;
+            let len = r * 1.25;
             let w0 = r * 0.085;
             // Face the camera: drop the tangent part of the camera right vector.
             let mut across = cam_right - tang * cam_right.dot(tang);
@@ -1609,13 +1797,13 @@ pub fn add_waterfalls(out: &mut Vec<crate::mesh::WorldVertex>, cam_right: V3, x:
                 across = out_dir;
             }
             across = across.norm();
-            let cols = 3usize;
+            let cols = 2usize;
             let rows = 6usize;
             let nrm = out_dir;
             let mut grid = [[V3::ZERO; 4]; 7];
             for j in 0..=rows {
                 let v = j as f32 / rows as f32;
-                let w = w0 * (1.0 + 1.3 * v);
+                let w = w0 * (1.0 + 1.0 * v);
                 let centre = top - V3::new(0.0, len * v, 0.0) + out_dir * (len * 0.22 * v * v) + tang * ((v * 5.0 + a as f32).sin() * w0 * 0.25);
                 for i in 0..=cols {
                     let u = i as f32 / cols as f32;

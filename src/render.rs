@@ -306,11 +306,15 @@ void main() {
     if (mat > 10.5 && mat < 11.5) {
         vec2 u = v_attr_uv;
         float streak = fract(u.y * 7.0 - u_time * 1.9 + sin(u.x * 31.0 + u_time * 0.4) * 0.8);
-        float edge = smoothstep(0.0, 0.28, u.x) * smoothstep(0.0, 0.28, 1.0 - u.x);
+        float edge = smoothstep(0.0, 0.32, u.x) * smoothstep(0.0, 0.32, 1.0 - u.x);
         float s = sin(u.x * 46.0 + u_time * 0.4) * 0.5 + 0.6;
-        float fall = smoothstep(0.0, 0.06, u.y) * (1.0 - smoothstep(0.80, 1.0, u.y) * 0.5);
-        vec3 c = vec3(0.75, 0.92, 1.0) * (streak * 0.6 + 0.4) * s * edge * fall;
-        gl_FragColor = vec4(c * base.rgb, edge * 0.85 * alpha);
+        // soft lip at the top; the tail thins out into mist instead of ending in a hard bar
+        float fall = smoothstep(0.0, 0.07, u.y) * (1.0 - smoothstep(0.22, 0.80, u.y) * 0.95);
+        // distant islands fade into the sky, so their ribbons must fade too
+        float near = 1.0 - smoothstep(180.0, 420.0, v_dist);
+        float k = (streak * 0.60 + 0.40) * s * edge * fall * near;
+        vec3 c = vec3(0.76, 0.92, 1.0) * k;
+        gl_FragColor = vec4(c * base.rgb, edge * fall * near * 0.80 * alpha);
         return;
     }
     // ---- portal: additive rotating swirl with a bright ring (HTML M.portal) ----
@@ -3054,7 +3058,8 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
 
 
 /// Debug helper for the desktop preview tool: all world vertices for the current frame.
-pub fn debug_frame_vertices(g: &Game) -> (Vec<WorldVertex>, Vec<WorldVertex>, Vec<WorldVertex>) {
+/// Returns (opaque, alpha, glow, distant) so the preview can use the far-sky fog for distant geometry.
+pub fn debug_frame_vertices(g: &Game) -> (Vec<WorldVertex>, Vec<WorldVertex>, Vec<WorldVertex>, Vec<WorldVertex>) {
     let mut opaque = Vec::new();
     let mut alpha = Vec::new();
     let mut distant = Vec::new();
@@ -3073,6 +3078,5 @@ pub fn debug_frame_vertices(g: &Game) -> (Vec<WorldVertex>, Vec<WorldVertex>, Ve
             mesh.append_to(&mut opaque);
         }
     }
-    opaque.extend(distant);
-    (opaque, alpha, glow)
+    (opaque, alpha, glow, distant)
 }
