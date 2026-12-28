@@ -182,12 +182,15 @@ float vnoise(vec2 p) {
 }
 // ---- procedural surface textures (ports of the HTML ground / masonry / shingle / plaster / bark / rock / leaf maps) ----
 vec3 texGround(vec2 uv) {
-    float n = vnoise(uv * 6.0);
-    float g = vnoise(uv * 44.0);
-    float s = vnoise(vec2(uv.x * 18.0, uv.y * 2.5));
-    float blade = s > 0.68 ? 0.10 : 0.0;
-    float l = 0.80 + (n - 0.5) * 0.50 + (g - 0.5) * 0.34 + blade;
-    return vec3(l, l * (1.01 + blade * 0.08), l * 0.94);
+    float n = vnoise(uv * 5.0);
+    float m = vnoise(uv * 15.5);
+    float s = vnoise(vec2(uv.x * 16.0 + uv.y * 5.0, uv.y * 2.2 - uv.x * 1.2));
+    float blade = s > 0.66 ? 0.09 : 0.0;
+    float l = 0.80 + (n - 0.5) * 0.40 + (m - 0.5) * 0.34 + blade;
+    // Patches drift from lush green to warm gold, like real meadow grass.
+    float t = clamp(n * 1.4 - 0.2, 0.0, 1.0);
+    vec3 tint = mix(vec3(0.90, 1.04, 0.96), vec3(1.10, 1.02, 0.88), t);
+    return tint * l;
 }
 vec3 texMasonry(vec2 uv) {
     float rows = 8.0;
@@ -390,6 +393,12 @@ void main() {
         tex = texLeaf(v_uv);
     }
     col *= tex * 1.34;
+    // Terrain: slow cloud shadows drift over the land and a small tone drop keeps bright fields
+    // from clipping, so the grass texture stays visible at noon.
+    if (mat > 0.5 && mat < 1.5) {
+        float cs = vnoise(v_wpos.xz * 0.011 + vec2(u_time * 0.040, u_time * 0.018));
+        col *= (1.0 - 0.22 * smoothstep(0.50, 0.80, cs)) * 0.96;
+    }
     gl_FragColor = vec4(mix(col, u_fog_color, fogAmt()), alpha);
 }
 "#;
@@ -1113,21 +1122,32 @@ fn add_billboard(out: &mut Vec<WorldVertex>, c: V3, right: V3, up: V3, size: f32
 }
 
 fn add_shadow(out: &mut Vec<WorldVertex>, x: f32, z: f32, y: f32, rx: f32, rz: f32, alpha: f32) {
-    // Soft two-ring drop shadow (inner dark, outer faint) for a smoother look.
-    for (rad_mul, a_mul) in [(1.0, 1.0), (1.35, 0.35)] {
-        let c = V3::new(x, y, z);
-        let segs = 16;
+    add_shadow_yaw(out, x, z, y, rx, rz, 0.0, alpha);
+}
+
+/// Soft two-ring elliptical ground shadow. Rim vertices follow the terrain height so the shadow
+/// hugs slopes, and `yaw` turns the ellipse around Y (houses and tents).
+fn add_shadow_yaw(out: &mut Vec<WorldVertex>, x: f32, z: f32, y: f32, rx: f32, rz: f32, yaw: f32, alpha: f32) {
+    let c = V3::new(x, y, z);
+    let (sy, cy) = yaw.sin_cos();
+    let conform = (world::height_at(x, z) - y).abs() < 3.0;
+    for (rad_mul, a_mul) in [(1.0, 1.0), (1.38, 0.34)] {
+        let segs = 20usize;
         let col = [0.0, 0.0, 0.02, alpha * a_mul];
         let rrx = rx * rad_mul;
         let rrz = rz * rad_mul;
         for i in 0..segs {
             let a0 = i as f32 / segs as f32 * std::f32::consts::TAU;
             let a1 = (i + 1) as f32 / segs as f32 * std::f32::consts::TAU;
-            let p0 = V3::new(x + a0.cos() * rrx, y, z + a0.sin() * rrz);
-            let p1 = V3::new(x + a1.cos() * rrx, y, z + a1.sin() * rrz);
+            let (lx0, lz0) = (a0.cos() * rrx, a0.sin() * rrz);
+            let (lx1, lz1) = (a1.cos() * rrx, a1.sin() * rrz);
+            let (wx0, wz0) = (x + lx0 * cy + lz0 * sy, z - lx0 * sy + lz0 * cy);
+            let (wx1, wz1) = (x + lx1 * cy + lz1 * sy, z - lx1 * sy + lz1 * cy);
+            let gy0 = if conform { world::height_at(wx0, wz0) + 0.09 } else { y + 0.01 };
+            let gy1 = if conform { world::height_at(wx1, wz1) + 0.09 } else { y + 0.01 };
             out.push(WorldVertex::new(c, V3::ZERO, col));
-            out.push(WorldVertex::new(p0, V3::ZERO, col));
-            out.push(WorldVertex::new(p1, V3::ZERO, col));
+            out.push(WorldVertex::new(V3::new(wx0, gy0, wz0), V3::ZERO, col));
+            out.push(WorldVertex::new(V3::new(wx1, gy1, wz1), V3::ZERO, col));
         }
     }
 }
@@ -2668,6 +2688,52 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
             let tw = 0.5 + 0.5 * (g.time * 1.3 + fi * 1.7).sin();
             let col = [warm[0], warm[1], warm[2], (0.30 + 0.5 * tw) * (0.55 + 0.25 * (i % 3) as f32)];
             add_glow(glow, V3::new(px, py, pz), cam_r, cam_u, 0.16 + 0.09 * (i % 3) as f32, col);
+        }
+    }
+
+    // Contact shadows for static landmarks (houses, waystones, giant trees, ruins, camps) so they
+    // sit on the ground instead of floating on a flat field.
+    for s in world::sites_near(focus.x, focus.z, 140.0) {
+        if (s.x - focus.x).hypot(s.z - focus.z) > 130.0 {
+            continue;
+        }
+        let yaw = -s.rot;
+        let gy = world::height_at(s.pad_x, s.pad_z);
+        add_shadow_yaw(alpha, s.pad_x, s.pad_z, gy + 0.09, 0.95, 0.85, 0.0, 0.38);
+        match s.kind {
+            world::Kind::Village | world::Kind::Capital => {
+                for h in world::house_layout(s.kind) {
+                    let (hx, hz) = world::rot_local(&s, h.lx, h.lz);
+                    if (hx - focus.x).hypot(hz - focus.z) > 165.0 {
+                        continue;
+                    }
+                    let hy = world::height_at(hx, hz);
+                    add_shadow_yaw(alpha, hx, hz, hy + 0.09, h.hx * 1.10, h.hz * 1.10, yaw, 0.32);
+                }
+            }
+            world::Kind::Tree => {
+                let y = world::height_at(s.x, s.z);
+                add_shadow_yaw(alpha, s.x, s.z, y + 0.09, 15.0, 13.5, 0.0, 0.26);
+            }
+            world::Kind::Legendary => {
+                let (px, pz) = world::rot_local(&s, 0.0, 0.0);
+                let y = world::height_at(px, pz);
+                add_shadow_yaw(alpha, px, pz, y + 0.09, 26.0, 24.0, yaw, 0.24);
+            }
+            world::Kind::Camp => {
+                for (lx, lz, r) in [(-6.0f32, -2.0f32, 3.4f32), (6.0, 3.0, 3.0)] {
+                    let (px, pz) = world::rot_local(&s, lx, lz);
+                    let y = world::height_at(px, pz);
+                    add_shadow_yaw(alpha, px, pz, y + 0.09, r, r, yaw, 0.30);
+                }
+            }
+            world::Kind::Ruins => {
+                for (lx, lz) in [(-9.0f32, -9.0f32), (9.0, -9.0), (-9.0, 9.0), (9.0, 9.0)] {
+                    let (px, pz) = world::rot_local(&s, lx, lz);
+                    let y = world::height_at(px, pz);
+                    add_shadow_yaw(alpha, px, pz, y + 0.09, 2.2, 2.0, yaw, 0.28);
+                }
+            }
         }
     }
 

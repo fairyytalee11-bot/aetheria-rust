@@ -746,8 +746,8 @@ pub fn terrain_color(biome: Biome, x: f32, z: f32, h: f32, slope: f32) -> [f32; 
             [lerp(a[0], b[0], patch), lerp(a[1], b[1], patch), lerp(a[2], b[2], patch)]
         }
         Biome::Steppe => {
-            let a = rgb(0x8E8A4E);
-            let b = rgb(0xB0A45E);
+            let a = rgb(0x878B52);
+            let b = rgb(0xA9A162);
             [lerp(a[0], b[0], patch * 0.6), lerp(a[1], b[1], patch * 0.6), lerp(a[2], b[2], patch * 0.6)]
         }
         Biome::Highland => {
@@ -840,7 +840,7 @@ pub struct Structure {
 }
 
 /// Houses in local coordinates for a village or capital.
-fn house_layout(kind: Kind) -> Vec<Structure> {
+pub fn house_layout(kind: Kind) -> Vec<Structure> {
     match kind {
         Kind::Village => vec![
             Structure { lx: -32.0, lz: -22.0, hx: 4.3, hz: 3.4, style: 0 },

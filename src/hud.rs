@@ -93,7 +93,7 @@ pub fn draw_sky(g: &Game, ui: &mut UiBatch) {
             [sc[0] * 0.70 + 0.20, sc[1] * 0.50 + 0.20, sc[2] * 0.42 + 0.22, 0.0],
             [sc[0] * 0.80 + 0.14, sc[1] * 0.58 + 0.16, sc[2] * 0.46 + 0.18, 0.34 * warm],
         );
-        for (rx, ry, a) in [(0.70f32, 0.22f32, 0.08f32), (0.50, 0.15, 0.11), (0.34, 0.10, 0.15), (0.22, 0.07, 0.20)] {
+        for (rx, ry, a) in [(0.70f32, 0.22f32, 0.09f32), (0.50, 0.15, 0.13), (0.34, 0.10, 0.18), (0.22, 0.07, 0.24)] {
             ui.ellipse(sun_x, sun_y, w * rx, h * ry, [sc[0] * 0.9 + 0.10, sc[1] * 0.75 + 0.14, sc[2] * 0.62 + 0.16, a * glow], 28);
         }
     }
@@ -121,19 +121,22 @@ pub fn draw_sky(g: &Game, ui: &mut UiBatch) {
         let cx = fx * w * 1.25 - w * 0.125;
         let cy = mid * (0.12 + lf * 0.095 + ((c * 7) % 3) as f32 * 0.035) + (fi * 1.7).sin() * mid * 0.015;
         let cw = w * (0.085 + (c % 4) as f32 * 0.028 + lf * 0.020);
-        let ch = h * (0.012 + ((c / 3) % 2) as f32 * 0.006 + lf * 0.003);
-        let a = if dark_sky { 0.10 + lf * 0.02 } else { 0.16 + lf * 0.035 };
+        let ch = h * (0.016 + ((c / 3) % 2) as f32 * 0.007 + lf * 0.004);
+        let a = if dark_sky { 0.14 + lf * 0.03 } else { 0.24 + lf * 0.05 };
         let near = (1.0 - ((cx - sun_x).abs() / (w * 0.45)).min(1.0)) * sun_k;
         let cc = [
             lerp_sky(cloud_base[0], cloud_lit[0], near * 0.75),
             lerp_sky(cloud_base[1], cloud_lit[1], near * 0.75),
             lerp_sky(cloud_base[2], cloud_lit[2], near * 0.75),
         ];
-        ui.ellipse(cx + cw * 0.06, cy + ch * 0.55, cw * 0.94, ch * 0.72, [cc[0] * 0.86, cc[1] * 0.86, cc[2] * 0.90, a * 0.55], 20);
+        let top_c = [lerp_sky(cc[0], 1.0, 0.40), lerp_sky(cc[1], 1.0, 0.36), lerp_sky(cc[2], 1.0, 0.30)];
+        // Shaded underside, main body, side puffs and a bright sunlit crown.
+        ui.ellipse(cx + cw * 0.06, cy + ch * 0.60, cw * 0.96, ch * 0.72, [cc[0] * 0.80, cc[1] * 0.82, cc[2] * 0.90, a * 0.72], 20);
         ui.ellipse(cx, cy, cw, ch, [cc[0], cc[1], cc[2], a], 22);
-        ui.ellipse(cx - cw * 0.40, cy + ch * 0.45, cw * 0.60, ch * 0.78, [cc[0], cc[1], cc[2], a * 0.82], 18);
-        ui.ellipse(cx + cw * 0.44, cy + ch * 0.32, cw * 0.52, ch * 0.66, [cc[0], cc[1], cc[2], a * 0.76], 18);
-        ui.ellipse(cx + cw * 0.08, cy - ch * 0.48, cw * 0.46, ch * 0.72, [cc[0] * 1.05, cc[1] * 1.03, cc[2], a * 0.70], 16);
+        ui.ellipse(cx - cw * 0.40, cy + ch * 0.42, cw * 0.62, ch * 0.80, [cc[0], cc[1], cc[2], a * 0.86], 18);
+        ui.ellipse(cx + cw * 0.44, cy + ch * 0.30, cw * 0.54, ch * 0.70, [cc[0], cc[1], cc[2], a * 0.80], 18);
+        ui.ellipse(cx + cw * 0.06, cy - ch * 0.42, cw * 0.58, ch * 0.78, [top_c[0], top_c[1], top_c[2], a * 0.92], 18);
+        ui.ellipse(cx - cw * 0.34, cy - ch * 0.28, cw * 0.34, ch * 0.62, [top_c[0], top_c[1], top_c[2], a * 0.62], 14);
     }
 
     // Sun rays: long soft wedges that turn slowly; strongest when the sun is low.
@@ -161,12 +164,12 @@ pub fn draw_sky(g: &Game, ui: &mut UiBatch) {
         let y = sun_y;
         let r = (15.0 + 9.0 * (1.0 - sy.max(0.0))) * s;
         let halo = clamp(sy + 0.30, 0.0, 1.0);
-        for (m, a) in [(6.5f32, 0.05f32), (4.2, 0.07), (2.6, 0.11), (1.75, 0.18)] {
+        for (m, a) in [(6.5f32, 0.05f32), (4.2, 0.08), (2.6, 0.14), (1.75, 0.20)] {
             ui.circle(x, y, r * m, [sc[0], sc[1] * 0.85, sc[2] * 0.64, a * halo], 26);
         }
-        ui.circle(x, y, r * 1.06, [1.0, 0.90, 0.68, 0.55], 26);
-        ui.circle(x, y, r, [1.0, 0.95, 0.80, 0.97], 26);
-        ui.circle(x - r * 0.18, y - r * 0.18, r * 0.62, [1.0, 0.99, 0.92, 0.90], 22);
+        ui.circle(x, y, r * 1.10, [1.0, 0.88, 0.62, 0.50], 26);
+        ui.circle(x, y, r, [1.0, 0.95, 0.78, 0.98], 26);
+        ui.circle(x - r * 0.18, y - r * 0.18, r * 0.64, [1.0, 0.99, 0.90, 0.92], 22);
     }
     if sy < 0.10 {
         let x = w * (0.5 - sx * 0.34);

@@ -211,14 +211,13 @@ fn sstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 fn tex_ground(u: f32, v: f32) -> [f32; 3] {
-    let n = fbm(u * 8.0, v * 8.0);
-    let g = fbm(u * 64.0, v * 64.0);
-    let s = fbm(u * 96.0, v * 12.0).max(fbm(u * 12.0, v * 96.0));
-    let blade = if s > 0.66 { 0.10 } else { 0.0 };
-    let pb = fbm(u * 32.0, v * 32.0);
-    let peb = if pb > 0.72 { (pb - 0.72) * 1.4 } else { 0.0 };
-    let l = 0.74 + (n - 0.5) * 0.80 + (g - 0.5) * 0.45 + blade * 1.0 + peb * 0.6;
-    [l, l * (1.01 + blade * 0.08), l * 0.94]
+    let n = vnoise(u * 5.0, v * 5.0);
+    let m = vnoise(u * 15.5, v * 15.5);
+    let s = vnoise(u * 16.0 + v * 5.0, v * 2.2 - u * 1.2);
+    let blade = if s > 0.66 { 0.09 } else { 0.0 };
+    let l = 0.80 + (n - 0.5) * 0.40 + (m - 0.5) * 0.34 + blade;
+    let t = (n * 1.4 - 0.2).clamp(0.0, 1.0);
+    [lerp(0.90, 1.10, t) * l, lerp(1.04, 1.02, t) * l, lerp(0.96, 0.88, t) * l]
 }
 fn tex_masonry(u: f32, v: f32) -> [f32; 3] {
     let rows = 8.0f32;
@@ -491,13 +490,15 @@ fn main() {
                 let lit = col[k] * (amb + pal.sun_color[k] * (d * 0.70 + wr * 0.22) + bounce);
                 col[k] = lit.max(c[k] * 0.30);
             }
-            // grain
-            let q = ((pos.x - cam.x) * 0.55 + (pos.y - cam.y) * 0.31, (pos.z - cam.z) * 0.55 + (pos.y - cam.y) * 0.17);
-            let hash = |x: f32, y: f32| -> f32 { (((x * 12.9898 + y * 78.233).sin() * 43758.5453).fract()).abs() };
-            let g1 = hash(q.0.floor(), q.1.floor());
-            let gm = 0.86 + 0.28 * g1;
-            for k in 0..3 {
-                col[k] *= gm;
+            // grain (terrain uses its own map, like the shader)
+            if mat < 0.5 || mat > 1.5 {
+                let q = ((pos.x - cam.x) * 0.55 + (pos.y - cam.y) * 0.31, (pos.z - cam.z) * 0.55 + (pos.y - cam.y) * 0.17);
+                let hash = |x: f32, y: f32| -> f32 { (((x * 12.9898 + y * 78.233).sin() * 43758.5453).fract()).abs() };
+                let g1 = hash(q.0.floor(), q.1.floor());
+                let gm = 0.86 + 0.28 * g1;
+                for k in 0..3 {
+                    col[k] *= gm;
+                }
             }
         }
         // World-projected UVs and the matched procedural texture.
@@ -528,6 +529,13 @@ fn main() {
         };
         for k in 0..3 {
             col[k] *= tex[k] * 1.34;
+        }
+        if mat > 0.5 && mat < 1.5 {
+            let cs = vnoise(pos.x * 0.011 + tm * 0.040, pos.z * 0.011 + tm * 0.018);
+            let mul = (1.0 - 0.22 * sstep(0.50, 0.80, cs)) * 0.96;
+            for k in 0..3 {
+                col[k] *= mul;
+            }
         }
         let dist = ((pos.x - cam.x).powi(2) + (pos.y - cam.y).powi(2) + (pos.z - cam.z).powi(2)).sqrt();
         let mut f = ((dist - fog0) / (fog1 - fog0)).clamp(0.0, 1.0);
