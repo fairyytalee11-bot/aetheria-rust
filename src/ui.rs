@@ -117,13 +117,14 @@ pub fn potion_hit(w: f32, h: f32) -> Hit {
 pub fn pill_hit(w: f32, h: f32, btn: Btn, idx: usize) -> Hit {
     let s = ui_scale(w, h);
     let (_, sy, _, sh) = stats_rect(w, h);
-    let top = (h - 286.0 * s).max(sy + sh + 8.0 * s);
+    // Three pills end 10 px above the joystick ring.
+    let top = (h - 282.0 * s).max(sy + sh + 6.0 * s);
     Hit {
         btn,
         x: 10.0 * s,
-        y: top + idx as f32 * 40.0 * s,
+        y: top + idx as f32 * 38.0 * s,
         w: 112.0 * s,
-        h: 34.0 * s,
+        h: 32.0 * s,
     }
 }
 
@@ -142,29 +143,22 @@ fn circle_hit(btn: Btn, cx: f32, cy: f32, r: f32) -> Hit {
     }
 }
 
-/// Skill orb centres: an arc that fans up and left from the attack orb. `i` runs 0..5.
-pub fn skill_orb(w: f32, h: f32, n: usize, i: usize) -> (f32, f32, f32) {
+/// Skill orb centres: a clean row above the attack / jump / dodge cluster. `i` runs 0..5
+/// from right (next to ATTACK) to left. Every orb is 26 units in radius with 64 units between
+/// centres, so the orbs never touch.
+pub fn skill_orb(w: f32, h: f32, _n: usize, i: usize) -> (f32, f32, f32) {
     let s = ui_scale(w, h);
-    let n = n.max(1);
-    let ax = w - 48.0 * s;
-    let ay = h - 44.0 * s;
-    let radius = 150.0 * s;
-    // Angles in degrees, measured counter-clockwise from the right: 90 = straight up.
-    let a0 = if n <= 4 { 94.0f32 } else { 89.0f32 };
-    let a1 = 158.0f32;
-    let t = if n <= 1 { 0.0 } else { i as f32 / (n - 1) as f32 };
-    let deg = a0 + (a1 - a0) * t;
-    let rad = deg.to_radians();
-    (ax + rad.cos() * radius, ay - rad.sin() * radius, 24.0 * s)
+    let cx = w - (64.0 + 64.0 * i as f32) * s;
+    let cy = h - 152.0 * s;
+    (cx, cy, 26.0 * s)
 }
 
 /// Element gem centres: a rune row centred along the bottom edge. `i` runs 0..5.
 pub fn elem_gem(w: f32, h: f32, i: usize) -> (f32, f32, f32) {
     let s = ui_scale(w, h);
-    let step = 44.0 * s;
-    let total = 5.0 * step;
-    let x0 = w * 0.5 - total * 0.5 + step * 0.5;
-    (x0 + i as f32 * step, h - 28.0 * s, 18.0 * s)
+    let step = 52.0 * s;
+    let x = w * 0.5 + (i as f32 - 2.0) * step;
+    (x, h - 32.0 * s, 20.0 * s)
 }
 
 /// All touch targets. Action orbs sit in the lower right corner; each skill of the current
@@ -181,9 +175,9 @@ pub fn game_buttons(w: f32, h: f32, n_skills: usize) -> Vec<Hit> {
     let snd_x = pause_x - gap - snd_w;
     let time_x = snd_x - gap - time_w;
     let mut v = vec![
-        circle_hit(Btn::Attack, w - 48.0 * s, h - 44.0 * s, 46.0 * s),
-        circle_hit(Btn::Jump, w - 130.0 * s, h - 40.0 * s, 30.0 * s),
-        circle_hit(Btn::Dodge, w - 200.0 * s, h - 40.0 * s, 27.0 * s),
+        circle_hit(Btn::Attack, w - 64.0 * s, h - 64.0 * s, 46.0 * s),
+        circle_hit(Btn::Jump, w - 164.0 * s, h - 58.0 * s, 31.0 * s),
+        circle_hit(Btn::Dodge, w - 250.0 * s, h - 56.0 * s, 28.0 * s),
         pill_hit(w, h, Btn::Fly, 0),
         pill_hit(w, h, Btn::Sprint, 1),
         Hit { btn: Btn::Time, x: time_x, y: top_y, w: time_w, h: th },
@@ -192,22 +186,22 @@ pub fn game_buttons(w: f32, h: f32, n_skills: usize) -> Vec<Hit> {
     ];
     for i in 0..n_skills.min(5) {
         let (sx, sy, sr) = skill_orb(w, h, n_skills.min(5), i);
-        v.push(circle_hit(Btn::SkillAt(i as u8), sx, sy, sr + 2.0 * s));
+        v.push(circle_hit(Btn::SkillAt(i as u8), sx, sy, sr + 3.0 * s));
     }
     for i in 0..5usize {
         let (ex, ey, er) = elem_gem(w, h, i);
-        v.push(circle_hit(Btn::ElemAt(i as u8), ex, ey, er + 1.0 * s));
+        v.push(circle_hit(Btn::ElemAt(i as u8), ex, ey, er + 2.0 * s));
     }
     v
 }
 
-/// Gold interaction prompt: HTML #prompt sits 150 px above the bottom edge.
+/// Gold interaction prompt: sits above the element rune row, clear of the action buttons.
 pub fn interact_hit(w: f32, h: f32) -> Hit {
     let s = ui_scale(w, h);
     Hit {
         btn: Btn::Interact,
         x: w * 0.5 - 100.0 * s,
-        y: h - 190.0 * s,
+        y: h - 122.0 * s,
         w: 200.0 * s,
         h: 40.0 * s,
     }
@@ -556,27 +550,27 @@ impl UiBatch {
     }
     /// Gem orb: HTML `.ab` material, `radial-gradient(circle at 35% 30%, rgba(255,244,210,.28), rgba(30,36,60,.55))`,
     /// tinted by the element color; active/hold turns to the warm gold gradient.
+    /// The drawn circle matches the hit radius exactly, so buttons never overlap each other.
     pub fn gem_orb(&mut self, hit: &Hit, s: f32, col: [f32; 3], active: bool, glow: f32) {
         let cx = hit.cx();
         let cy = hit.cy();
         let r = hit.r();
         if glow > 0.0 {
-            self.circle(cx, cy, r + 9.0 * s, [col[0], col[1], col[2], 0.14 * glow], 28);
-            self.circle(cx, cy, r + 4.5 * s, [col[0], col[1], col[2], 0.24 * glow], 28);
+            self.circle(cx, cy, r + 5.0 * s, [col[0], col[1], col[2], 0.12 * glow], 26);
+            self.circle(cx, cy, r + 2.5 * s, [col[0], col[1], col[2], 0.20 * glow], 26);
         }
         // Drop shadow `0 5px 16px rgba(0,0,0,.35)`.
-        self.circle(cx, cy + 6.0 * s, r + 3.0 * s, rgba(0x000000, 0.14), 30);
-        self.circle(cx, cy + 4.0 * s, r + 1.5 * s, rgba(0x000000, 0.22), 30);
+        self.circle(cx, cy + 4.0 * s, r + 1.5 * s, rgba(0x000000, 0.18), 30);
         // 1px border.
-        self.circle(cx, cy, r + 1.0 * s, rgba(0xFFECBE, 0.22), 32);
+        self.circle(cx, cy, r + 1.0 * s, rgba(0xFFECBE, 0.26), 30);
         if active {
-            self.circle_radial(cx - r * 0.25, cy - r * 0.3, r * 1.28, rgba(0xFFECAA, 0.92), [0.863, 0.588, 0.157, 0.80], 32);
+            self.circle_radial(cx, cy, r, rgba(0xFFECAA, 0.94), [0.863, 0.588, 0.157, 0.86], 30);
         } else {
-            let inner = [0.15 + col[0] * 0.35, 0.17 + col[1] * 0.35, 0.28 + col[2] * 0.35, 0.72];
-            let outer = [0.07 + col[0] * 0.42, 0.09 + col[1] * 0.42, 0.16 + col[2] * 0.42, 0.86];
-            self.circle_radial(cx - r * 0.30, cy - r * 0.40, r * 1.55, inner, outer, 32);
+            let inner = [0.15 + col[0] * 0.35, 0.17 + col[1] * 0.35, 0.28 + col[2] * 0.35, 0.80];
+            let outer = [0.06 + col[0] * 0.42, 0.08 + col[1] * 0.42, 0.15 + col[2] * 0.42, 0.92];
+            self.circle_radial(cx, cy, r, inner, outer, 30);
             // Specular highlight of the radial gradient (light from 35% 30%).
-            self.circle_radial(cx - r * 0.30, cy - r * 0.40, r * 0.75, [1.0, 0.96, 0.82, 0.30], [1.0, 0.96, 0.82, 0.0], 24);
+            self.circle_radial(cx, cy, r * 0.62, [1.0, 0.96, 0.82, 0.26], [1.0, 0.96, 0.82, 0.0], 22);
         }
     }
     /// Rounded pill button with the HTML `.pill` glass material (radius 14).

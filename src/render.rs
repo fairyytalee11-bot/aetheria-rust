@@ -35,6 +35,22 @@ const GL_COMPILE_STATUS: u32 = 0x8B81;
 const GL_LINK_STATUS: u32 = 0x8B82;
 const GL_FALSE: u8 = 0;
 const GL_TRUE: u8 = 1;
+const GL_FRAMEBUFFER: u32 = 0x8D40;
+const GL_COLOR_ATTACHMENT0: u32 = 0x8CE0;
+const GL_DEPTH_ATTACHMENT: u32 = 0x8D00;
+const GL_RENDERBUFFER: u32 = 0x8D41;
+const GL_DEPTH_COMPONENT16: u32 = 0x81A5;
+const GL_FRAMEBUFFER_COMPLETE: u32 = 0x8CD5;
+const GL_TEXTURE_2D: u32 = 0x0DE1;
+const GL_TEXTURE0: u32 = 0x84C0;
+const GL_RGBA: u32 = 0x1908;
+const GL_UNSIGNED_BYTE: u32 = 0x1401;
+const GL_TEXTURE_MIN_FILTER: u32 = 0x2801;
+const GL_TEXTURE_MAG_FILTER: u32 = 0x2800;
+const GL_TEXTURE_WRAP_S: u32 = 0x2802;
+const GL_TEXTURE_WRAP_T: u32 = 0x2803;
+const GL_LINEAR: u32 = 0x2601;
+const GL_CLAMP_TO_EDGE: u32 = 0x812F;
 
 #[cfg_attr(target_os = "android", link(name = "GLESv2"))]
 extern "C" {
@@ -75,6 +91,23 @@ extern "C" {
     fn glDrawArrays(mode: u32, first: i32, count: i32);
     fn glDeleteBuffers(n: i32, buffers: *const u32);
     fn glDeleteShader(shader: u32);
+    fn glUniform1i(loc: i32, v: i32);
+    fn glActiveTexture(tex: u32);
+    fn glBindTexture(target: u32, tex: u32);
+    fn glGenTextures(n: i32, tex: *mut u32);
+    fn glDeleteTextures(n: i32, tex: *const u32);
+    fn glTexImage2D(target: u32, level: i32, internal: i32, w: i32, h: i32, border: i32, format: u32, ty: u32, pixels: *const c_void);
+    fn glTexParameteri(target: u32, pname: u32, param: i32);
+    fn glGenFramebuffers(n: i32, fbs: *mut u32);
+    fn glBindFramebuffer(target: u32, fb: u32);
+    fn glDeleteFramebuffers(n: i32, fbs: *const u32);
+    fn glFramebufferTexture2D(target: u32, attachment: u32, textarget: u32, tex: u32, level: i32);
+    fn glGenRenderbuffers(n: i32, rbs: *mut u32);
+    fn glBindRenderbuffer(target: u32, rb: u32);
+    fn glDeleteRenderbuffers(n: i32, rbs: *const u32);
+    fn glRenderbufferStorage(target: u32, format: u32, w: i32, h: i32);
+    fn glFramebufferRenderbuffer(target: u32, attachment: u32, rbtarget: u32, rb: u32);
+    fn glCheckFramebufferStatus(target: u32) -> u32;
 }
 
 const WORLD_VS: &str = r#"#version 100
@@ -130,8 +163,12 @@ uniform vec2 u_fog;
 uniform vec3 u_cam_pos;
 uniform float u_time;
 uniform vec2 u_cull;
+// Sine-free hash. The old sin-based fbm chain cost 20 noise calls on every ground pixel,
+// which was the main GPU bottleneck on phones. This is the same look at a fraction of the cost.
 float hash21(vec2 p) {
-    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
 }
 float vnoise(vec2 p) {
     vec2 i = floor(p);
@@ -143,27 +180,13 @@ float vnoise(vec2 p) {
     float d = hash21(i + vec2(1.0, 1.0));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
-float fbm(vec2 p) {
-    float a = 0.5;
-    float s = 0.0;
-    float n = 0.0;
-    for (int i = 0; i < 4; i++) {
-        s += a * vnoise(p);
-        n += a;
-        a *= 0.5;
-        p = p * 2.03 + vec2(11.7, 7.3);
-    }
-    return s / n;
-}
 // ---- procedural surface textures (ports of the HTML ground / masonry / shingle / plaster / bark / rock / leaf maps) ----
 vec3 texGround(vec2 uv) {
-    float n = fbm(uv * 8.0);
-    float g = fbm(uv * 64.0);
-    float s = max(fbm(vec2(uv.x * 96.0, uv.y * 12.0)), fbm(vec2(uv.x * 12.0, uv.y * 96.0)));
-    float blade = s > 0.66 ? 0.10 : 0.0;
-    float pb = fbm(uv * 32.0);
-    float peb = pb > 0.72 ? (pb - 0.72) * 1.4 : 0.0;
-    float l = 0.74 + (n - 0.5) * 0.80 + (g - 0.5) * 0.45 + blade * 1.0 + peb * 0.6;
+    float n = vnoise(uv * 6.0);
+    float g = vnoise(uv * 44.0);
+    float s = vnoise(vec2(uv.x * 18.0, uv.y * 2.5));
+    float blade = s > 0.68 ? 0.10 : 0.0;
+    float l = 0.80 + (n - 0.5) * 0.50 + (g - 0.5) * 0.34 + blade;
     return vec3(l, l * (1.01 + blade * 0.08), l * 0.94);
 }
 vec3 texMasonry(vec2 uv) {
@@ -174,15 +197,15 @@ vec3 texMasonry(vec2 uv) {
     float cx = uv.x * 4.0 + off;
     float col = floor(cx);
     float bx = fract(cx);
-    float w = (fbm(uv * 24.0) - 0.5) * 0.06;
+    float w = (vnoise(uv * 24.0) - 0.5) * 0.06;
     float ex = min(bx, 1.0 - bx) + w;
     float ey = min(by, 1.0 - by) * 0.5 + w;
     float mortar = (ex < 0.035 || ey < 0.035) ? 1.0 : 0.0;
     float tone = 0.74 + hash21(vec2(mod(col, 4.0), row)) * 0.24;
-    float n = fbm(uv * 32.0);
-    float pit = fbm(uv * 64.0) > 0.7 ? 0.86 : 1.0;
+    float n = vnoise(uv * 26.0);
+    float pit = n > 0.72 ? 0.88 : 1.0;
     float bevel = by < 0.14 ? 1.10 : (by > 0.84 ? 0.84 : (bx < 0.07 ? 1.06 : (bx > 0.93 ? 0.88 : 1.0)));
-    float moss = (fbm(uv * 5.0) > 0.62 && (mortar > 0.5 || by > 0.75)) ? 1.0 : 0.0;
+    float moss = (vnoise(uv * 4.0) > 0.62 && (mortar > 0.5 || by > 0.75)) ? 1.0 : 0.0;
     float l = mortar > 0.5 ? 0.48 + n * 0.08 : tone * (0.82 + 0.2 * n) * bevel * pit;
     return vec3(l * mix(1.0, 0.84, moss), l * 0.98, l * mix(0.94, 0.72, moss));
 }
@@ -195,33 +218,32 @@ vec3 texShingle(vec2 uv) {
     float bx = fract(cx);
     float rnd = by > 0.72 ? pow(abs(bx - 0.5) * 2.0, 2.0) * 0.28 : 0.0;
     float gap = (bx < 0.05 || by > 0.93 - rnd) ? 1.0 : 0.0;
-    float l = gap > 0.5 ? 0.42 : (0.74 + hash21(vec2(mod(col, 8.0), row)) * 0.24) * (0.80 + by * 0.32) * (0.92 + fbm(uv * 40.0) * 0.16);
+    float l = gap > 0.5 ? 0.42 : (0.74 + hash21(vec2(mod(col, 8.0), row)) * 0.24) * (0.80 + by * 0.32) * (0.92 + vnoise(uv * 36.0) * 0.16);
     return vec3(l, l * 0.97, l * 0.94);
 }
 vec3 texPlaster(vec2 uv) {
-    float n = fbm(uv * 6.0);
-    float g = fbm(uv * 80.0);
-    float crack = (1.0 - abs(fbm(uv * 9.0) * 2.0 - 1.0) > 0.965) ? 0.80 : 1.0;
-    float l = (0.88 + (n - 0.5) * 0.40 + (g - 0.5) * 0.22) * crack;
+    float n = vnoise(uv * 6.0);
+    float g = vnoise(uv * 44.0);
+    float l = 0.88 + (n - 0.5) * 0.40 + (g - 0.5) * 0.22;
     return vec3(l, l * 0.985, l * 0.95);
 }
 vec3 texWood(vec2 uv) {
-    float n = fbm(vec2(uv.x * 12.0, uv.y * 3.0));
-    float n2 = fbm(vec2(uv.x * 48.0, uv.y * 6.0));
+    float n = vnoise(vec2(uv.x * 10.0, uv.y * 2.5));
+    float n2 = vnoise(vec2(uv.x * 34.0, uv.y * 5.0));
     float plank = fract(uv.x * 4.0) < 0.04 ? 0.6 : 1.0;
     float l = (0.60 + n * 0.45 - (n2 > 0.62 ? 0.18 : 0.0)) * plank;
     return vec3(l, l * 0.96, l * 0.90);
 }
 vec3 texRock(vec2 uv) {
-    float n = fbm(uv * 6.0);
-    float r = 1.0 - abs(fbm(uv * 10.0) * 2.0 - 1.0);
-    float crack = r > 0.93 ? 0.5 : 1.0;
+    float n = vnoise(uv * 6.0);
+    float r = vnoise(uv * 15.0);
+    float crack = r > 0.82 ? 0.62 : 1.0;
     float l = (0.62 + n * 0.42) * crack;
     return vec3(l, l * 0.98, l * 0.95);
 }
 vec3 texLeaf(vec2 uv) {
-    float n = fbm(uv * 16.0);
-    float g = fbm(uv * 48.0);
+    float n = vnoise(uv * 13.0);
+    float g = vnoise(uv * 40.0);
     float l = 0.72 + n * 0.30 + (g - 0.5) * 0.20;
     return vec3(l, l, l * 0.96);
 }
@@ -344,10 +366,12 @@ void main() {
         vec3 bounce = vec3(0.10, 0.07, 0.03) * (1.0 - sky) * u_sun_color;
         col *= amb * 0.94 + u_sun_color * (diff * 0.70 + wrap * 0.22) + bounce;
         col = max(col, v_color.rgb * 0.30);
-        // fine surface grain so terrain, stone and foliage are not flat colour
-        vec2 q = v_rel.xz * 0.55 + vec2(v_rel.y * 0.31, v_rel.y * 0.17);
-        float g = vnoise(q) * 0.6 + vnoise(q * 2.7 + 11.0) * 0.4;
-        col *= 0.92 + 0.16 * g;
+        // fine surface grain so structures and foliage are not flat colour (terrain has its own map)
+        if (mat < 0.5 || mat > 1.5) {
+            vec2 q = v_rel.xz * 0.70 + vec2(v_rel.y * 0.31, v_rel.y * 0.17);
+            float g = vnoise(q);
+            col *= 0.93 + 0.14 * g;
+        }
     }
     vec3 tex = vec3(1.0);
     if (mat > 0.5 && mat < 1.5) {
@@ -385,6 +409,31 @@ const UI_FS: &str = r#"#version 100
 precision mediump float;
 varying vec4 v_color;
 void main() { gl_FragColor = v_color; }
+"#;
+
+// Fullscreen copy of the low-resolution scene target to the screen.
+const UP_VS: &str = r#"#version 100
+attribute vec2 a_pos;
+attribute vec2 a_uv;
+varying vec2 v_uv;
+void main() {
+    gl_Position = vec4(a_pos, 0.0, 1.0);
+    v_uv = a_uv;
+}
+"#;
+const UP_FS: &str = r#"#version 100
+precision mediump float;
+varying vec2 v_uv;
+uniform sampler2D u_tex;
+void main() {
+    vec3 c = texture2D(u_tex, v_uv).rgb;
+    // Mild saturation lift and a soft vignette give the frame a richer, painted look.
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    c = mix(vec3(l), c, 1.12);
+    float d = distance(v_uv, vec2(0.5, 0.5));
+    c *= 1.0 - smoothstep(0.48, 1.05, d) * 0.26;
+    gl_FragColor = vec4(c, 1.0);
+}
 "#;
 
 fn cstr(s: &'static str) -> *const c_char {
@@ -436,6 +485,16 @@ struct GpuChunk {
     count: i32,
 }
 
+/// Low-resolution scene target. The scene is drawn into this FBO and then copied to the
+/// window with one texture quad, so high-DPI phones do not pay for every screen pixel.
+struct RenderTarget {
+    fbo: u32,
+    tex: u32,
+    depth: u32,
+    w: i32,
+    h: i32,
+}
+
 pub struct Renderer {
     world_prog: u32,
     ui_prog: u32,
@@ -456,6 +515,12 @@ pub struct Renderer {
     u_time: i32,
     u_cull: i32,
     u_screen: i32,
+    up_prog: u32,
+    a_up_pos: i32,
+    a_up_uv: i32,
+    u_up_tex: i32,
+    rt: Option<RenderTarget>,
+    rt_broken: bool,
     dyn_vbo: u32,
     ui_vbo: u32,
     chunks: HashMap<(i32, i32), GpuChunk>,
@@ -483,6 +548,7 @@ impl Renderer {
             crate::android::log(&format!("GL: {rs} / {vs}"));
             let world_prog = link_program(WORLD_VS, WORLD_FS)?;
             let ui_prog = link_program(UI_VS, UI_FS)?;
+            let up_prog = link_program(UP_VS, UP_FS)?;
             let mut dyn_vbo = 0u32;
             let mut ui_vbo = 0u32;
             glGenBuffers(1, &mut dyn_vbo);
@@ -507,6 +573,12 @@ impl Renderer {
                 u_time: glGetUniformLocation(world_prog, cstr("u_time\0")),
                 u_cull: glGetUniformLocation(world_prog, cstr("u_cull\0")),
                 u_screen: glGetUniformLocation(ui_prog, cstr("u_screen\0")),
+                up_prog,
+                a_up_pos: glGetAttribLocation(up_prog, cstr("a_pos\0")),
+                a_up_uv: glGetAttribLocation(up_prog, cstr("a_uv\0")),
+                u_up_tex: glGetUniformLocation(up_prog, cstr("u_tex\0")),
+                rt: None,
+                rt_broken: false,
                 dyn_vbo,
                 ui_vbo,
                 chunks: HashMap::new(),
@@ -654,10 +726,129 @@ impl Renderer {
         }
     }
 
-    pub fn render(&mut self, g: &Game, w: i32, h: i32) {
+    /// Make sure the low-resolution target exists at (tw, th). Returns false when the driver
+    /// cannot give a complete framebuffer; the caller then draws straight to the window.
+    fn ensure_target(&mut self, tw: i32, th: i32) -> bool {
+        if self.rt_broken {
+            return false;
+        }
+        if let Some(t) = &self.rt {
+            if t.w == tw && t.h == th {
+                return true;
+            }
+        }
+        self.free_target();
+        unsafe {
+            let mut fbo = 0u32;
+            let mut tex = 0u32;
+            let mut depth = 0u32;
+            glGenTextures(1, &mut tex);
+            glBindTexture(GL_TEXTURE_2D, tex);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as i32);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as i32);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as i32);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as i32);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA as i32, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, ptr::null());
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glGenRenderbuffers(1, &mut depth);
+            glBindRenderbuffer(GL_RENDERBUFFER, depth);
+            glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, tw, th);
+            glGenFramebuffers(1, &mut fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+            let status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glBindRenderbuffer(GL_RENDERBUFFER, 0);
+            if status != GL_FRAMEBUFFER_COMPLETE {
+                crate::android::log(&format!("render target incomplete: 0x{status:x}; drawing direct"));
+                self.rt_broken = true;
+                glDeleteFramebuffers(1, &fbo);
+                glDeleteRenderbuffers(1, &depth);
+                glDeleteTextures(1, &tex);
+                return false;
+            }
+            self.rt = Some(RenderTarget { fbo, tex, depth, w: tw, h: th });
+            true
+        }
+    }
+
+    fn free_target(&mut self) {
+        if let Some(t) = self.rt.take() {
+            unsafe {
+                glDeleteFramebuffers(1, &t.fbo);
+                glDeleteRenderbuffers(1, &t.depth);
+                glDeleteTextures(1, &t.tex);
+            }
+        }
+    }
+
+    /// Blit the scene target to the window.
+    fn blit_target(&mut self, w: i32, h: i32) {
+        let Some(t) = &self.rt else { return };
+        unsafe {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, w, h);
+            glDisable(GL_DEPTH_TEST);
+            glDepthMask(0);
+            glDisable(GL_BLEND);
+            glUseProgram(self.up_prog);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, t.tex);
+            glUniform1i(self.u_up_tex, 0);
+            let quad: [f32; 24] = [
+                -1.0, -1.0, 0.0, 0.0, 1.0, -1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+                -1.0, -1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 0.0, 1.0,
+            ];
+            glBindBuffer(GL_ARRAY_BUFFER, self.ui_vbo);
+            glBufferData(GL_ARRAY_BUFFER, quad.len() as isize * 4, quad.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+            if self.a_up_pos >= 0 {
+                glEnableVertexAttribArray(self.a_up_pos as u32);
+                glVertexAttribPointer(self.a_up_pos as u32, 2, GL_FLOAT, GL_FALSE, 16, 0 as *const c_void);
+            }
+            if self.a_up_uv >= 0 {
+                glEnableVertexAttribArray(self.a_up_uv as u32);
+                glVertexAttribPointer(self.a_up_uv as u32, 2, GL_FLOAT, GL_FALSE, 16, 8 as *const c_void);
+            }
+            glDrawArrays(GL_TRIANGLES, 0, 6);
+            glBindTexture(GL_TEXTURE_2D, 0);
+            glDepthMask(1);
+            glEnable(GL_DEPTH_TEST);
+        }
+    }
+
+    /// Draw a frame. `scale` (0.5 .. 1.0) sets the internal render resolution; the result is
+    /// upscaled to the window. A scale of 1.0 draws directly to the window.
+    pub fn render(&mut self, g: &Game, w: i32, h: i32, scale: f32) {
         if w <= 1 || h <= 1 {
             return;
         }
+        let scale = clamp(scale, 0.4, 1.0);
+        if scale >= 0.995 {
+            self.free_target();
+            unsafe { glBindFramebuffer(GL_FRAMEBUFFER, 0) };
+            self.render_scene(g, w, h);
+            return;
+        }
+        // Cap the internal width at 1920 px so very high-DPI screens stay fast.
+        let mut tw = (w as f32 * scale).round().max(2.0);
+        let mut th = (h as f32 * scale).round().max(2.0);
+        if tw > 1920.0 {
+            let k = 1920.0 / tw;
+            tw = 1920.0;
+            th = (th * k).round().max(2.0);
+        }
+        if self.ensure_target(tw as i32, th as i32) {
+            unsafe { glBindFramebuffer(GL_FRAMEBUFFER, self.rt.as_ref().unwrap().fbo) };
+            self.render_scene(g, tw as i32, th as i32);
+            self.blit_target(w, h);
+        } else {
+            unsafe { glBindFramebuffer(GL_FRAMEBUFFER, 0) };
+            self.render_scene(g, w, h);
+        }
+    }
+
+    fn render_scene(&mut self, g: &Game, w: i32, h: i32) {
         self.ensure_chunks(g);
         let pal = &g.sky;
         unsafe {
@@ -775,6 +966,7 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         self.clear_chunks();
+        self.free_target();
         unsafe {
             glDeleteBuffers(1, &self.dyn_vbo);
             glDeleteBuffers(1, &self.ui_vbo);
@@ -2638,37 +2830,86 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         add_glow(glow, pt.pos, cam_r, cam_u, size, col);
     }
 
-    // Magic visuals (HTML MAGIC.fx): aura bursts and the Doom black hole.
+    // Magic visuals (HTML MAGIC.fx): aura bursts, the Doom black hole, blast pillars and bolts.
     for fx in &g.magic_fx {
         let u = (fx.t / fx.life.max(0.01)).clamp(0.0, 1.0);
         let fade = (1.0 - u) * (1.0 - u);
         let c = fx.color;
         match fx.kind {
             0 => {
-                // Aura: expanding elemental ground ring plus a rising column of light.
+                // Aura: expanding elemental ring, rotating rune rings and a rising column of light.
                 let rad = 0.7 + fx.m * (0.4 + 2.8 * (u * (2.0 - u)));
-                add_ground_ring(glow, fx.pos, rad, 0.16 + 0.30 * (1.0 - u), [c[0], c[1], c[2], 0.9 * fade], 40);
-                add_ground_ring(glow, fx.pos + V3::new(0.0, 0.06, 0.0), rad * 0.62, 0.10 + 0.18 * (1.0 - u), [1.0, 0.98, 0.86, 0.55 * fade], 32);
-                for k in 0..6 {
-                    let a = k as f32 * 1.047 + g.time * 2.4;
-                    let p = fx.pos + V3::new(a.cos() * rad * 0.82, 0.5 + 1.6 * u + 0.35 * (k % 2) as f32, a.sin() * rad * 0.82);
-                    add_glow(glow, p, cam_r, cam_u, 0.55 * fx.m + 0.25, [c[0], c[1], c[2], 0.55 * fade]);
+                let base = fx.pos;
+                add_ground_ring(glow, base, rad, 0.16 + 0.30 * (1.0 - u), [c[0], c[1], c[2], 0.9 * fade], 40);
+                add_ground_ring(glow, base + V3::new(0.0, 0.06, 0.0), rad * 0.62, 0.10 + 0.18 * (1.0 - u), [1.0, 0.98, 0.86, 0.55 * fade], 32);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.04, 0.0), rad * 1.14, 0.10, [c[0], c[1], c[2], 0.75 * fade], 12, 0.5, -g.time * 2.2);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.08, 0.0), rad * 0.42, 0.08, [1.0, 0.98, 0.90, 0.70 * fade], 8, 0.55, g.time * 3.0);
+                for k in 0..8 {
+                    let a = k as f32 * 0.785 + g.time * 2.4;
+                    let p = base + V3::new(a.cos() * rad * 0.82, 0.45 + 1.9 * u + 0.35 * (k % 3) as f32, a.sin() * rad * 0.82);
+                    add_glow(glow, p, cam_r, cam_u, (0.50 + 0.10 * (k % 2) as f32) * fx.m + 0.25, [c[0] * 0.6 + 0.4, c[1] * 0.6 + 0.4, c[2] * 0.6 + 0.4, 0.60 * fade]);
                 }
-                add_glow(glow, fx.pos + V3::new(0.0, 0.9 + 1.2 * u, 0.0), cam_r, cam_u, (1.6 + 2.4 * u) * fx.m, [c[0], c[1], c[2], 0.32 * fade]);
+                add_glow(glow, base + V3::new(0.0, 0.9 + 1.4 * u, 0.0), cam_r, cam_u, (1.6 + 2.4 * u) * fx.m, [c[0], c[1], c[2], 0.34 * fade]);
+                add_glow(glow, base + V3::new(0.0, 0.5 + 0.6 * u, 0.0), cam_r, cam_u, (0.8 + 1.0 * u) * fx.m, [1.0, 0.97, 0.86, 0.42 * fade]);
             }
-            _ => {
-                // Doom: a dark core with a violet accretion ring and a purple halo.
+            1 => {
+                // Doom: a dark core with counter-rotating violet rings, a halo and in-falling motes.
                 let r = fx.m * (0.75 + 0.25 * (1.0 - u));
                 let core = fx.pos + V3::new(0.0, 1.4, 0.0);
                 add_octahedron(alpha, core, r * 0.8, r, r * 0.8, [0.02, 0.01, 0.05, 0.98]);
                 add_ground_ring(glow, fx.pos, r * 1.9, 0.34 + 0.22 * (1.0 - u), [0.62, 0.34, 1.0, 0.85 * fade + 0.1], 40);
+                add_ground_dash_ring(glow, fx.pos + V3::new(0.0, 0.04, 0.0), r * 2.35, 0.18, [0.80, 0.52, 1.0, 0.8 * fade + 0.08], 10, 0.45, g.time * 2.6);
+                add_ground_dash_ring(glow, fx.pos + V3::new(0.0, 0.07, 0.0), r * 1.55, 0.14, [0.45, 0.28, 1.0, 0.8 * fade + 0.08], 8, 0.5, -g.time * 3.4);
                 add_glow(glow, core, cam_r, cam_u, r * 3.2, [0.30, 0.16, 0.62, 0.42 * fade + 0.08]);
-                for k in 0..7 {
-                    let a = k as f32 * 0.897 + g.time * 3.2;
-                    let rr = r * (1.8 - 0.5 * u);
-                    let p = fx.pos + V3::new(a.cos() * rr, 1.1 + 0.5 * (a * 2.0 + g.time * 3.0).sin(), a.sin() * rr);
-                    add_glow(glow, p, cam_r, cam_u, 0.42, [0.78, 0.52, 1.0, 0.7 * fade + 0.08]);
+                add_glow(glow, core, cam_r, cam_u, r * 1.5, [0.72, 0.46, 1.0, 0.30 * fade + 0.06]);
+                for k in 0..9 {
+                    let a = k as f32 * 0.698 + g.time * 3.6;
+                    let rr = r * (2.5 - 1.6 * u) * (0.75 + 0.25 * (k % 3) as f32);
+                    let p = fx.pos + V3::new(a.cos() * rr, 0.9 + 0.9 * (a * 2.0 + g.time * 3.0).sin(), a.sin() * rr);
+                    add_glow(glow, p, cam_r, cam_u, 0.40, [0.80, 0.56, 1.0, 0.72 * fade + 0.08]);
                 }
+            }
+            2 => {
+                // Blast pillar: fast shock rings, a hot white core and a column of elemental light.
+                let rad = fx.m.max(1.0);
+                let base = fx.pos;
+                add_ground_ring(glow, base, rad * (0.30 + 1.05 * u), 0.20 + 0.45 * (1.0 - u), [c[0], c[1], c[2], 0.95 * fade], 40);
+                add_ground_ring(glow, base + V3::new(0.0, 0.05, 0.0), rad * (0.18 + 0.62 * u), 0.12, [1.0, 0.98, 0.88, 0.85 * fade], 32);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.08, 0.0), rad * (0.25 + 0.80 * u), 0.12, [1.0, 0.96, 0.84, 0.75 * fade], 12, 0.5, g.time * 3.2);
+                let hgt = 2.4 + rad * 0.55;
+                for k in 0..4 {
+                    let yy = 0.7 + hgt * k as f32 / 3.0;
+                    let sz = (1.5 + rad * 0.26) * (1.0 - 0.16 * k as f32) * (1.0 - 0.45 * u);
+                    add_glow(glow, base + V3::new(0.0, yy, 0.0), cam_r, cam_u, sz, [c[0], c[1], c[2], 0.52 * fade]);
+                }
+                add_glow(glow, base + V3::new(0.0, 0.85, 0.0), cam_r, cam_u, rad * 0.55 * (1.0 - 0.5 * u), [1.0, 0.96, 0.82, 0.80 * fade]);
+                add_glow(glow, base + V3::new(0.0, 0.35, 0.0), cam_r, cam_u, rad * (0.85 + 0.5 * u), [c[0], c[1], c[2], 0.36 * fade]);
+                for k in 0..8 {
+                    let a = k as f32 * 0.785 + g.time * 1.6 + fx.pos.x * 0.1;
+                    let rr = rad * (0.45 + 0.12 * (k % 4) as f32);
+                    let rise = ((u * 1.7 + k as f32 * 0.17) % 1.0) * hgt;
+                    let p = base + V3::new(a.cos() * rr, 0.4 + rise, a.sin() * rr);
+                    add_glow(glow, p, cam_r, cam_u, 0.34 + 0.10 * (k % 2) as f32, [c[0] * 0.6 + 0.4, c[1] * 0.6 + 0.4, c[2] * 0.6 + 0.4, 0.78 * fade]);
+                }
+            }
+            _ => {
+                // Sky bolt: jagged ribbon from the clouds to the ground with a flicker and impact flash.
+                let hgt = fx.m.max(3.0);
+                let flick = 0.72 + 0.28 * (g.time * 46.0 + fx.pos.x).sin();
+                let mut pts = [V3::ZERO; 9];
+                for (k, p) in pts.iter_mut().enumerate() {
+                    let t = k as f32 / 8.0;
+                    let jx = (((k * 37) % 7) as f32 - 3.0) * 0.16 * (0.35 + t);
+                    let jz = (((k * 53) % 5) as f32 - 2.0) * 0.14 * (0.35 + t);
+                    *p = fx.pos + V3::new(jx, 0.08 + hgt * t, jz);
+                }
+                let core = [0.88, 0.82, 1.0, 0.95 * fade * flick];
+                let halo = [c[0], c[1], c[2], 0.36 * fade * flick];
+                add_trail(glow, &pts, g.cam_pos, 0.85, halo);
+                add_trail(glow, &pts, g.cam_pos, 0.30, core);
+                add_ground_ring(glow, fx.pos + V3::new(0.0, 0.04, 0.0), 1.2 + 3.4 * u, 0.16 + 0.22 * (1.0 - u), [c[0], c[1], c[2], 0.90 * fade], 32);
+                add_glow(glow, fx.pos + V3::new(0.0, 0.5, 0.0), cam_r, cam_u, 2.2 + 2.0 * (1.0 - u), [0.90, 0.84, 1.0, 0.72 * fade * flick]);
+                add_glow(glow, pts[8], cam_r, cam_u, 1.4, halo);
             }
         }
     }

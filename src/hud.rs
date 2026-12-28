@@ -607,7 +607,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         let e = &g.enemies[i];
         let tw = (320.0 * s).min(w * 0.40);
         let tx = w * 0.5 - tw * 0.5;
-        let ty = 12.0 * s;
+        let ty = 56.0 * s;
         ui.panel(tx - 10.0 * s, ty, tw + 20.0 * s, 42.0 * s, 16.0 * s);
         ui.text_centered_shadow(w * 0.5, ty + 6.0 * s, 8.2 * s, [1.0, 0.86, 0.80, 1.0], &format!("{}  LV {}", e.kind.name(), e.lvl), false);
         ui.bar(tx, ty + 21.0 * s, tw, 12.0 * s, e.hp / e.max_hp, rgba(0xFF4F6A, 1.0), rgba(0xFF9AA8, 1.0));
@@ -736,12 +736,8 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
     }
     // Name of the active element above the rune row.
     {
-        let (ex, _, _) = ui::elem_gem(w, h, 0);
-        let (ex4, _, _) = ui::elem_gem(w, h, 4);
-        let _ = ex4;
         let label = format!("{}  -  {} SKILLS", elem.name, n_skills);
-        ui.text_centered_shadow(w * 0.5, h - 62.0 * s, 7.0 * s, [elem.color[0] * 0.5 + 0.5, elem.color[1] * 0.5 + 0.5, elem.color[2] * 0.5 + 0.5, 0.95], &label, false);
-        let _ = ex;
+        ui.text_centered_shadow(w * 0.5, h - 72.0 * s, 7.0 * s, [elem.color[0] * 0.5 + 0.5, elem.color[1] * 0.5 + 0.5, elem.color[2] * 0.5 + 0.5, 0.95], &label, false);
     }
     // View pill: lowest pill in the left stack.
     {
@@ -786,7 +782,7 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
             let tw = (ui::text_width_ui(label, 9.8 * s) + 34.0 * s).max(hit.w);
             let px = w * 0.5 - tw * 0.5;
             ui.panel(px, hit.y, tw, hit.h, 14.0 * s);
-            ui.text_centered_shadow(w * 0.5, hit.y + 13.6 * s, 9.8 * s, [1.0, 0.92, 0.70, 1.0], label, true);
+            ui.text_centered_shadow(w * 0.5, hit.y + 14.6 * s, 9.8 * s, [1.0, 0.92, 0.70, 1.0], label, true);
         }
     }
 
@@ -857,8 +853,8 @@ fn draw_hud(g: &Game, ui: &mut UiBatch) {
         }
     }
 
-    // ---- toasts (HTML #toasts): glass pills at 66 px from the top ----
-    let mut ty = 66.0 * s;
+    // ---- toasts (HTML #toasts): glass pills below the location and target bars ----
+    let mut ty = 104.0 * s;
     for (msg, t) in &g.toasts {
         let a = ((*t / 0.35).clamp(0.0, 1.0) * (1.0 - ((*t - 3.0).max(0.0) / 0.5).clamp(0.0, 1.0))).max(0.0);
         let tw = ui::text_width_ui(msg, 9.2 * s);

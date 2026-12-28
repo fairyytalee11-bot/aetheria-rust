@@ -347,7 +347,8 @@ pub struct Enemy {
     pub wander_move: bool,
 }
 
-/// World-space magic visual (HTML MAGIC.fx): 0 = aura burst, 1 = Doom black hole.
+/// World-space magic visual (HTML MAGIC.fx): 0 = aura burst, 1 = Doom black hole,
+/// 2 = elemental blast pillar, 3 = sky lightning bolt.
 #[derive(Clone, Debug)]
 pub struct MagicFx {
     pub kind: u8,
@@ -2323,6 +2324,15 @@ impl Game {
 
     fn lightning(&mut self, center: V2, height: usize) {
         let gy = world::floor_at(center.x, center.y) + 0.18;
+        // Jagged bolt from the sky to the impact point, plus a ground flash.
+        self.magic_fx.push(MagicFx {
+            kind: 3,
+            pos: V3::new(center.x, gy, center.y),
+            t: 0.0,
+            life: 0.50,
+            color: [0.78, 0.66, 1.0, 1.0],
+            m: height as f32 * 0.85,
+        });
         for k in 0..height {
             let y = k as f32 * 0.85;
             let jitter = V3::new(((k * 37) % 7) as f32 * 0.11 - 0.33, 0.0, ((k * 53) % 5) as f32 * 0.14 - 0.28);
@@ -2401,6 +2411,15 @@ impl Game {
             self.hit_mob(i, dmg, dir, b.knock);
         }
         let c = b.color;
+        // Elemental pillar and shockwave at the blast point.
+        self.magic_fx.push(MagicFx {
+            kind: 2,
+            pos: V3::new(b.pos.x, world::floor_at(b.pos.x, b.pos.z) + 0.06, b.pos.z),
+            t: 0.0,
+            life: 0.50 + b.big * 0.12,
+            color: [c[0], c[1], c[2], 1.0],
+            m: b.radius,
+        });
         self.ring(b.pos, 0.5, b.radius, 0.42 + b.big * 0.08, [c[0], c[1], c[2], 0.95]);
         self.ring(b.pos + V3::new(0.0, 0.10, 0.0), 0.2, b.radius * 0.72, 0.30 + b.big * 0.06, [1.0, 0.99, 0.82, 0.8]);
         let count = ((18.0 + b.radius * 5.0) * (0.7 + b.big * 0.35)) as usize;
@@ -3572,6 +3591,10 @@ impl Game {
             fx.t += dt;
         }
         self.magic_fx.retain(|fx| fx.t < fx.life);
+        if self.magic_fx.len() > 32 {
+            let n = self.magic_fx.len() - 32;
+            self.magic_fx.drain(0..n);
+        }
         self.update_trails(dt);
         for f in self.floaters.iter_mut() {
             f.pos.y += dt * 1.25;

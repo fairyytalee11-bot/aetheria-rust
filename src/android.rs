@@ -374,6 +374,10 @@ impl Core {
 /// The game thread: owns the EGL context and every OpenGL ES call.
 fn game_thread(shared: Shared) {
     let (lock, cv) = &*shared;
+    // Adaptive internal render scale. The scene is drawn at this fraction of the screen
+    // resolution and upscaled; it follows the 3-second FPS counter so slow frames lower it
+    // and fast frames raise it again.
+    let mut render_scale = 0.85f32;
     loop {
         let mut guard = lock_core(lock);
         let c = &mut *guard;
@@ -409,8 +413,16 @@ fn game_thread(shared: Shared) {
                 let h = c.height.max(1) as f32;
                 c.game.resize(w, h);
                 c.game.update(dt.min(0.05));
+                if c.game.fps > 0 {
+                    let fps = c.game.fps as f32;
+                    if fps < 50.0 {
+                        render_scale = (render_scale - 0.10).max(0.50);
+                    } else if fps >= 57.0 {
+                        render_scale = (render_scale + 0.05).min(1.0);
+                    }
+                }
                 if let Some(r) = c.renderer.as_mut() {
-                    r.render(&c.game, c.width, c.height);
+                    r.render(&c.game, c.width, c.height, render_scale);
                 }
                 if c.egl_ready && c.has_window && !c.window_destroy_pending {
                     unsafe {

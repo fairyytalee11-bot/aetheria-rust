@@ -318,6 +318,10 @@ fn main() {
             let f2 = aetheria::world::floor_at(px - 4.5, pz + 3.2);
             g.magic_fx.push(MagicFx { kind: 0, pos: V3::new(px + 4.0, f + 0.1, pz - 3.0), t: 0.25, life: 0.6, color: [1.0, 0.45, 0.2, 1.0], m: 0.8 });
             g.magic_fx.push(MagicFx { kind: 1, pos: V3::new(px - 4.5, f2 + 0.05, pz + 3.2), t: 0.3, life: 1.6, color: [0.35, 0.18, 0.62, 1.0], m: 1.8 });
+            let f3 = aetheria::world::floor_at(px + 3.2, pz + 1.2);
+            g.magic_fx.push(MagicFx { kind: 2, pos: V3::new(px + 3.2, f3 + 0.06, pz + 1.2), t: 0.14, life: 0.74, color: [0.45, 0.70, 1.0, 1.0], m: 3.0 });
+            let f4 = aetheria::world::floor_at(px + 7.0, pz - 1.0);
+            g.magic_fx.push(MagicFx { kind: 3, pos: V3::new(px + 7.0, f4 + 0.18, pz - 1.0), t: 0.04, life: 0.50, color: [0.78, 0.66, 1.0, 1.0], m: 12.0 });
             let fb = aetheria::world::floor_at(px + 1.0, pz + 6.0);
             g.booms.push(Boom { pos: V3::new(px + 1.0, fb, pz + 6.0), t: 0.6, radius: 4.0, dmg: 0.0, knock: 0.0, slow: 0.0, color: [1.0, 0.45, 0.2, 1.0], big: 1.0 });
             g.charge = Some((1usize, 1usize, 0.8));
