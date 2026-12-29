@@ -48,8 +48,11 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
 - Dawnrest village with Elder Maren, a five-kill Gloomtusk quest and a reward.
 - Third-person movement, camera drag, sprint, jump, dodge, melee combo, flight and magic.
 - Five elements with the HTML skill registry: 16 skills, per-skill cooldowns, hold-to-charge basic skills and
-  level-8 super skills at 70 MP. Every skill of the current element has its own gem button, and each of the
-  five elements has its own gem on the bottom rune row.
+  level-8 super skills at 70 MP. Every skill has its own button: a unique emblem drawn on the pack's round
+  gold frame (`tools/skill_emblems.py`), and each of the five elements has its own gem on the bottom rune row.
+- Each skill has its own cast visual: charged fireballs, ice crystals, thunder bolts, stone spikes, a cyclone
+  funnel, a ring of flame pillars, radial ground cracks, golden fists and sky rifts, plus matching cast poses
+  and element-flavoured charge sigils (flames, orbiting stones, ice shards, arcs or gold plates).
 - Title world setup: world size SMALL (radius 1400), MEDIUM (2800), BIG (5600) or INFINITE, and flying-island
   density LOW, MEDIUM or HIGH. Both options are stored in the save file.
 - Title graphics preset LOW, MED or HIGH (HTML `#sQ`) sets the chunk radius, fog distance, mob cap and particle
@@ -76,7 +79,7 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
   and more). The title world setup is stored in `world`. Old Rust v1 text saves still load.
 - Day and night sky, fog, water, animated trees, grass and sky islands.
 - A touch HUD: stats, potions, minimap, quest line, toasts, banners, pause menu, dialogue card and title screen.
-- All text and icons are drawn as geometry with a built-in stroke font. No font or image assets are needed.
+- All text is drawn as geometry with a built-in stroke font. Buttons use the fantasy button pack: the round icons, menu plates and redesigned skill gems are packed into `assets/buttons/atlas.bin` and embedded in the app, so the game needs no runtime image files.
 
 ### Controls
 
@@ -129,8 +132,9 @@ To build on your own Linux machine, follow every step in [BUILDING.md](BUILDING.
   signatures. `zipalign -c -P 16` passes. `aapt2 dump badging` shows the expected package, label, icon,
   SDK levels, GLES 2.0 feature and both native ABIs.
 - The UI layout was reviewed on the host with a CPU triangle rasterizer that draws the same `UiBatch` triangles
-  as the OpenGL ES path. It is a layout check, not a device capture. You can make the same preview images with
-  the helper commands below.
+  as the OpenGL ES path. It is a layout check, not a device capture. The cast previews and pose previews below
+  are CPU rasterizer frames too, not device captures. You can make the same preview images with the helper
+  commands below.
 - **Not run on a physical Android device.** The build sandbox has no KVM. A software-emulated Android 11 image
   (`-accel off`) booted far enough to start `system_server`, but the watchdog restarted it before an APK install
   could finish. So the EGL/GLES rendering, touch input, lifecycle callbacks and file saving on a real device are
@@ -145,6 +149,11 @@ cargo run --bin ui_preview -- game out.ppm 900 420
 cargo run --release --bin world_preview -- dist/p_day.ppm 0.42 29 26 1.9 0.10   # world + HUD frame
 cargo run --release --bin world_preview -- models dist/models.ppm 0.42            # model showcase frames:
 #   models, models_back, mobs, mobs2, mobs3, mobs4, mobs5   (optional x z after the time of day)
+cargo run --release --bin world_preview -- casts dist/casts.ppm 0.42 88 88    # cast FX and pose previews:
+#   casts (ground skill visuals), casts2 (cast bodies in flight), casts3 (sky rift, bolt, Doom),
+#   poses (instant cast), poses2 (super cast), poses3 (Titan Charge rush)
+python3 tools/skill_emblems.py                  # rebuild dist/skill_emblems_review.png
+python3 tools/build_buttons_atlas.py            # rebuild assets/buttons/atlas.bin after emblem changes
 python3 tools/ppm2png.py out.ppm                # make out.png without extra Python packages
 ```
 
@@ -157,7 +166,9 @@ python3 tools/ppm2png.py out.ppm                # make out.png without extra Pyt
 | `src/colossi.rs` | Colossus definitions, orbits and animation state |
 | `src/mobs.rs` | The 44 HTML wild species and their spawn and behavior rules |
 | `src/hud.rs` | Title, HUD, minimap, pause, dialogue, banners and sky drawing |
-| `src/ui.rs`, `src/font.rs` | Triangle UI batch, panels, buttons, bars and the vector stroke font |
+| `src/ui.rs`, `src/font.rs` | Triangle UI batch, panels, textured pack buttons, bars and the vector stroke font |
+| `src/assets.rs` | Embedded button atlas decoder (tiny inflate) and sprite lookup |
+| `assets/buttons/`, `tools/build_buttons_atlas.py`, `tools/skill_emblems.py` | Fantasy button pack, generated `atlas.bin`, the atlas script and the unique skill emblem drawings |
 | `src/mesh.rs` | Small indexed mesh builder for low-poly world and character models |
 | `src/math.rs` | Vectors, 4x4 matrices and easing helpers |
 | `src/render.rs` (Android only) | OpenGL ES 2.0 renderer, shaders, chunk streaming, dynamic models |

@@ -409,19 +409,28 @@ void main() {
 
 const UI_VS: &str = r#"#version 100
 attribute vec2 a_pos;
+attribute vec2 a_uv;
 attribute vec4 a_color;
 uniform vec2 u_screen;
+varying vec2 v_uv;
 varying vec4 v_color;
 void main() {
     vec2 p = vec2(a_pos.x / u_screen.x * 2.0 - 1.0, 1.0 - a_pos.y / u_screen.y * 2.0);
     gl_Position = vec4(p, 0.0, 1.0);
+    v_uv = a_uv;
     v_color = a_color;
 }
 "#;
 const UI_FS: &str = r#"#version 100
 precision mediump float;
+uniform sampler2D u_tex;
+varying vec2 v_uv;
 varying vec4 v_color;
-void main() { gl_FragColor = v_color; }
+void main() {
+    // Straight-alpha atlas sprite times the vertex tint. Untextured shapes sample
+    // the white texel block, so they keep their flat colour.
+    gl_FragColor = texture2D(u_tex, v_uv) * v_color;
+}
 "#;
 
 // Fullscreen copy of the low-resolution scene target to the screen.
@@ -517,7 +526,9 @@ pub struct Renderer {
     a_w_mat: i32,
     a_w_uv: i32,
     a_u_pos: i32,
+    a_u_uv: i32,
     a_u_color: i32,
+    u_u_tex: i32,
     u_mvp: i32,
     u_sun_dir: i32,
     u_sun_color: i32,
@@ -536,6 +547,7 @@ pub struct Renderer {
     rt_broken: bool,
     dyn_vbo: u32,
     ui_vbo: u32,
+    ui_tex: u32,
     chunks: HashMap<(i32, i32), GpuChunk>,
     last_generation: u64,
     last_generation_known: bool,
@@ -566,6 +578,19 @@ impl Renderer {
             let mut ui_vbo = 0u32;
             glGenBuffers(1, &mut dyn_vbo);
             glGenBuffers(1, &mut ui_vbo);
+            // Button atlas texture (decoded from the embedded pack).
+            let mut ui_tex = 0u32;
+            {
+                let a = crate::assets::atlas();
+                glGenTextures(1, &mut ui_tex);
+                glBindTexture(GL_TEXTURE_2D, ui_tex);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR as i32);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR as i32);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE as i32);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE as i32);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA as i32, a.w as i32, a.h as i32, 0, GL_RGBA, GL_UNSIGNED_BYTE, a.px.as_ptr() as *const c_void);
+                glBindTexture(GL_TEXTURE_2D, 0);
+            }
             Ok(Renderer {
                 world_prog,
                 ui_prog,
@@ -575,7 +600,9 @@ impl Renderer {
                 a_w_mat: glGetAttribLocation(world_prog, cstr("a_mat\0")),
                 a_w_uv: glGetAttribLocation(world_prog, cstr("a_uv\0")),
                 a_u_pos: glGetAttribLocation(ui_prog, cstr("a_pos\0")),
+                a_u_uv: glGetAttribLocation(ui_prog, cstr("a_uv\0")),
                 a_u_color: glGetAttribLocation(ui_prog, cstr("a_color\0")),
+                u_u_tex: glGetUniformLocation(ui_prog, cstr("u_tex\0")),
                 u_mvp: glGetUniformLocation(world_prog, cstr("u_mvp\0")),
                 u_sun_dir: glGetUniformLocation(world_prog, cstr("u_sun_dir\0")),
                 u_sun_color: glGetUniformLocation(world_prog, cstr("u_sun_color\0")),
@@ -594,6 +621,7 @@ impl Renderer {
                 rt_broken: false,
                 dyn_vbo,
                 ui_vbo,
+                ui_tex,
                 chunks: HashMap::new(),
                 last_generation: 0,
                 last_generation_known: false,
@@ -863,6 +891,10 @@ impl Renderer {
 
     fn render_scene(&mut self, g: &Game, w: i32, h: i32) {
         self.ensure_chunks(g);
+        // 2D geometry (sky, HUD, menus) is built in window pixels (`g.w`, `g.h`), the same
+        // space as touch input. Map it with that size so the FBO target (scaled or capped)
+        // does not magnify the UI; the target is then upscaled to the window 1:1.
+        let (uw, uh) = (g.w, g.h);
         let pal = &g.sky;
         unsafe {
             glViewport(0, 0, w, h);
@@ -873,7 +905,7 @@ impl Renderer {
             self.ui_batch.clear();
             g.build_sky(&mut self.ui_batch);
             let sky_len = self.ui_batch.v.len();
-            draw_ui_slice(self.ui_prog, self.ui_vbo, self.a_u_pos, self.a_u_color, self.u_screen, &self.ui_batch.v[..sky_len], w as f32, h as f32);
+            draw_ui_slice(self.ui_prog, self.ui_vbo, self.ui_tex, self.a_u_pos, self.a_u_uv, self.a_u_color, self.u_screen, self.u_u_tex, &self.ui_batch.v[..sky_len], uw, uh);
 
             // ---- build entity geometry for this frame ----
             self.opaque.clear();
@@ -967,7 +999,7 @@ impl Renderer {
             // ---- HUD / menus (2D over everything; the sky part stays behind the world) ----
             g.build_ui(&mut self.ui_batch);
             let ui_tail = &self.ui_batch.v[sky_len.min(self.ui_batch.v.len())..];
-            draw_ui_slice(self.ui_prog, self.ui_vbo, self.a_u_pos, self.a_u_color, self.u_screen, ui_tail, w as f32, h as f32);
+            draw_ui_slice(self.ui_prog, self.ui_vbo, self.ui_tex, self.a_u_pos, self.a_u_uv, self.a_u_color, self.u_screen, self.u_u_tex, ui_tail, uw, uh);
             glEnable(GL_DEPTH_TEST);
             glDepthMask(1);
             glDisable(GL_BLEND);
@@ -983,16 +1015,20 @@ impl Drop for Renderer {
         unsafe {
             glDeleteBuffers(1, &self.dyn_vbo);
             glDeleteBuffers(1, &self.ui_vbo);
+            glDeleteTextures(1, &self.ui_tex);
         }
     }
 }
 
-unsafe fn draw_ui_slice(prog: u32, vbo: u32, a_pos: i32, a_color: i32, u_screen: i32, verts: &[UiVertex], w: f32, h: f32) {
+unsafe fn draw_ui_slice(prog: u32, vbo: u32, tex: u32, a_pos: i32, a_uv: i32, a_color: i32, u_screen: i32, u_tex: i32, verts: &[UiVertex], w: f32, h: f32) {
     if verts.is_empty() {
         return;
     }
     glUseProgram(prog);
     glUniform2f(u_screen, w, h);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glUniform1i(u_tex, 0);
     glDisable(GL_DEPTH_TEST);
     glDepthMask(0);
     glEnable(GL_BLEND);
@@ -1004,11 +1040,16 @@ unsafe fn draw_ui_slice(prog: u32, vbo: u32, a_pos: i32, a_color: i32, u_screen:
         glEnableVertexAttribArray(a_pos as u32);
         glVertexAttribPointer(a_pos as u32, 2, GL_FLOAT, GL_FALSE, stride, 0 as *const c_void);
     }
+    if a_uv >= 0 {
+        glEnableVertexAttribArray(a_uv as u32);
+        glVertexAttribPointer(a_uv as u32, 2, GL_FLOAT, GL_FALSE, stride, 8 as *const c_void);
+    }
     if a_color >= 0 {
         glEnableVertexAttribArray(a_color as u32);
-        glVertexAttribPointer(a_color as u32, 4, GL_FLOAT, GL_FALSE, stride, 8 as *const c_void);
+        glVertexAttribPointer(a_color as u32, 4, GL_FLOAT, GL_FALSE, stride, 16 as *const c_void);
     }
     glDrawArrays(GL_TRIANGLES, 0, verts.len() as i32);
+    glBindTexture(GL_TEXTURE_2D, 0);
     glDepthMask(1);
     glEnable(GL_DEPTH_TEST);
 }
@@ -1311,7 +1352,7 @@ fn seg_end(from: [f32; 3], ang: f32, len: f32) -> [f32; 3] {
     [from[0], from[1] - ang.cos() * len, from[2] + ang.sin() * len]
 }
 
-fn build_player(out: &mut Vec<WorldVertex>, p: &Player, time: f32) {
+fn build_player(out: &mut Vec<WorldVertex>, p: &Player, time: f32, charge_m: f32) {
     let mut mb = MeshBuilder::new();
     mb.set_mat(crate::mesh::MAT_CHAR);
     let rig = Rig::new(p.pos, p.yaw, 1.0);
@@ -1355,22 +1396,69 @@ fn build_player(out: &mut Vec<WorldVertex>, p: &Player, time: f32) {
         twist = 0.0;
     }
     if let Some(a) = &p.attack {
-        let at = clamp(a.t / a.dur, 0.0, 1.0);
-        let k = (at * std::f32::consts::PI).sin();
-        arm_r = match a.kind {
-            0 => 1.95 * k,
-            1 => 1.75 * k,
-            2 => 2.35 * k,
-            _ => 1.45 * k,
-        };
-        elbow_r = 0.22 + 0.20 * (1.0 - k);
-        arm_l = 0.55 * k;
-        elbow_l = 0.75 + 0.35 * k;
-        leg_l *= 0.30;
-        leg_r *= 0.30;
-        lean += 0.20 * k;
-        twist = 0.16 * k;
-        brace = 0.10 * k;
+        if a.kind == 8 {
+            // Hold-to-charge casting pose (HTML attack kind 8).
+            let m = charge_m.clamp(0.0, 1.0);
+            let k = m;
+            let sh = (a.t * 38.0).sin() * 0.06 * (m + 0.2);
+            arm_l = 2.95 * k + sh;
+            arm_r = 2.95 * k - sh;
+            elbow_l = 0.45 - m * 0.25;
+            elbow_r = 0.45 - m * 0.25;
+            leg_l = 0.3 + m * 0.5;
+            leg_r = 0.2 + m * 0.5;
+            lean = -0.16 * k - m * 0.1;
+            bob = -0.08 - m * 0.12;
+            twist = sh;
+            brace = 0.0;
+        } else if a.kind == 11 {
+            // Instant cast: both arms thrust forward with a forward body snap.
+            let at = clamp(a.t / a.dur, 0.0, 1.0);
+            let k = (at * std::f32::consts::PI).sin();
+            let snap = (at * 3.2).min(1.0);
+            arm_r = 1.18 + 0.62 * k;
+            arm_l = 1.10 + 0.58 * k;
+            elbow_r = 0.25 + 0.30 * (1.0 - k);
+            elbow_l = 0.28 + 0.34 * (1.0 - k);
+            leg_l = 0.30 * k + 0.18 * snap;
+            leg_r = -0.34 * k - 0.10 * snap;
+            lean = 0.34 * k;
+            bob = 0.05 * k;
+            twist = 0.22 * k;
+            brace = 0.14 * k;
+        } else if a.kind == 10 {
+            // Super cast: body arches back, both arms rise high and shake with power.
+            let at = clamp(a.t / a.dur, 0.0, 1.0);
+            let k = (at * std::f32::consts::PI).sin().max(0.0);
+            let sh = (a.t * 30.0).sin() * 0.07 * k;
+            arm_l = 2.85 * k + sh;
+            arm_r = 2.85 * k - sh;
+            elbow_l = 0.32 - 0.14 * k;
+            elbow_r = 0.32 - 0.14 * k;
+            leg_l = 0.40 * k;
+            leg_r = 0.22 * k;
+            lean = -0.32 * k;
+            bob = 0.12 * k + (a.t * 9.0).sin() * 0.03 * k;
+            twist = 0.10 * (a.t * 24.0).sin() * k;
+            brace = 0.05 * k;
+        } else {
+            let at = clamp(a.t / a.dur, 0.0, 1.0);
+            let k = (at * std::f32::consts::PI).sin();
+            arm_r = match a.kind {
+                0 => 1.95 * k,
+                1 => 1.75 * k,
+                2 => 2.35 * k,
+                _ => 1.45 * k,
+            };
+            elbow_r = 0.22 + 0.20 * (1.0 - k);
+            arm_l = 0.55 * k;
+            elbow_l = 0.75 + 0.35 * k;
+            leg_l *= 0.30;
+            leg_r *= 0.30;
+            lean += 0.20 * k;
+            twist = 0.16 * k;
+            brace = 0.10 * k;
+        }
     }
     if p.dodge_t > 0.0 {
         lean = 0.85;
@@ -1382,6 +1470,21 @@ fn build_player(out: &mut Vec<WorldVertex>, p: &Player, time: f32) {
         elbow_r = 0.45;
         bob = 0.05;
         twist = 0.0;
+    }
+    if p.rush_t > 0.0 && p.dodge_t <= 0.0 && p.attack.is_none() {
+        // Titan Charge: deep forward lean, arms swept back, long driving stride.
+        let k = clamp(p.rush_t / 0.60, 0.0, 1.0);
+        let cyc = (p.anim_t * 22.0).sin();
+        lean = 0.92;
+        leg_l = 0.88 + 0.22 * cyc;
+        leg_r = -0.82 - 0.22 * cyc;
+        arm_l = -0.85 + 0.15 * cyc;
+        arm_r = -0.85 - 0.15 * cyc;
+        elbow_l = 0.32;
+        elbow_r = 0.32;
+        bob = 0.08 + 0.04 * (p.anim_t * 44.0).sin();
+        twist = 0.16 * cyc;
+        brace = 0.10 * k;
     }
     if p.hurt_t > 0.0 {
         lean -= 0.14 * clamp(p.hurt_t / 0.24, 0.0, 1.0);
@@ -1496,6 +1599,7 @@ fn build_player(out: &mut Vec<WorldVertex>, p: &Player, time: f32) {
     }
     // ---- sword in the right hand while a swing runs: the blade sweeps from up-back to forward-down ----
     if let Some(a) = &p.attack {
+        if a.kind != 8 && a.kind != 10 && a.kind != 11 {
         let at = clamp(a.t / a.dur, 0.0, 1.0);
         let k = (at * std::f32::consts::PI).sin();
         let up_dir = (u - f * 0.45 + r * 0.15).norm();
@@ -1507,6 +1611,7 @@ fn build_player(out: &mut Vec<WorldVertex>, p: &Player, time: f32) {
         mb.box_axes(hand_r + d * 0.62, r * 0.075, d * 0.44, side * 0.026, metal_dark);
         mb.box_axes(hand_r + d * 0.62 + side * 0.03, r * 0.030, d * 0.42, side * 0.022, metal);
         mb.ellipsoid(hand_r - d * 0.17, V3::splat(0.062), 6, 3, gold, 0.0);
+        }
     }
 
     // ---- neck, head, hair, circlet and face ----
@@ -2761,7 +2866,8 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
     let p = &g.player;
     let show_player = g.screen != Screen::Title && p.pos.y.is_finite();
     if show_player {
-        build_player(opaque, p, g.time);
+        let charge_m = g.charge.map(|c| (c.2 / 1.15).clamp(0.0, 1.0)).unwrap_or(0.0);
+        build_player(opaque, p, g.time, charge_m);
         let fl = world::floor_at(p.pos.x, p.pos.z);
         add_shadow(alpha, p.pos.x, p.pos.z, fl + 0.06, 0.55, 0.48, 0.32);
     }
@@ -2889,6 +2995,9 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         let a = (1.0 - t) * (1.0 - t);
         let col = [r.color[0], r.color[1], r.color[2], r.color[3] * a * 1.4];
         add_ground_ring(glow, r.pos, r.radius, 0.16 + 0.34 * (1.0 - t), col, 48);
+        add_ground_ring(glow, r.pos + V3::new(0.0, 0.03, 0.0), r.radius * 0.62, 0.10 + 0.18 * (1.0 - t), [1.0, 0.98, 0.86, 0.55 * a * 1.2], 32);
+        add_ground_dash_ring(glow, r.pos + V3::new(0.0, 0.02, 0.0), r.radius * 1.12, 0.08, [r.color[0], r.color[1], r.color[2], 0.6 * a], 12, 0.5, -g.time * 2.2);
+        add_glow(glow, r.pos + V3::new(0.0, 0.15, 0.0), cam_r, cam_u, r.radius * 0.35, [r.color[0], r.color[1], r.color[2], 0.25 * a]);
     }
 
     // Additive glow particles: shrink to 20 %, fade in fast and out softly (HTML Particles).
@@ -2898,6 +3007,7 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         let size = pt.size * (1.0 - 0.8 * t) * 1.35;
         let col = [pt.color[0], pt.color[1], pt.color[2], pt.color[3] * fade * 1.25];
         add_glow(glow, pt.pos, cam_r, cam_u, size, col);
+        add_glow(glow, pt.pos, cam_r, cam_u, size * 0.42, [1.0, 0.98, 0.90, col[3] * 0.75]);
     }
 
     // Magic visuals (HTML MAGIC.fx): aura bursts, the Doom black hole, blast pillars and bolts.
@@ -2914,6 +3024,8 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
                 add_ground_ring(glow, base + V3::new(0.0, 0.06, 0.0), rad * 0.62, 0.10 + 0.18 * (1.0 - u), [1.0, 0.98, 0.86, 0.55 * fade], 32);
                 add_ground_dash_ring(glow, base + V3::new(0.0, 0.04, 0.0), rad * 1.14, 0.10, [c[0], c[1], c[2], 0.75 * fade], 12, 0.5, -g.time * 2.2);
                 add_ground_dash_ring(glow, base + V3::new(0.0, 0.08, 0.0), rad * 0.42, 0.08, [1.0, 0.98, 0.90, 0.70 * fade], 8, 0.55, g.time * 3.0);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.10, 0.0), rad * 0.85, 0.07, [c[0], c[1], c[2], 0.65 * fade], 10, 0.4, g.time * 2.0);
+                add_glow(glow, base + V3::new(0.0, 0.25, 0.0), cam_r, cam_u, rad * 0.22, [1.0, 0.98, 0.88, 0.55 * fade]);
                 for k in 0..8 {
                     let a = k as f32 * 0.785 + g.time * 2.4;
                     let p = base + V3::new(a.cos() * rad * 0.82, 0.45 + 1.9 * u + 0.35 * (k % 3) as f32, a.sin() * rad * 0.82);
@@ -2946,6 +3058,8 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
                 add_ground_ring(glow, base, rad * (0.30 + 1.05 * u), 0.20 + 0.45 * (1.0 - u), [c[0], c[1], c[2], 0.95 * fade], 40);
                 add_ground_ring(glow, base + V3::new(0.0, 0.05, 0.0), rad * (0.18 + 0.62 * u), 0.12, [1.0, 0.98, 0.88, 0.85 * fade], 32);
                 add_ground_dash_ring(glow, base + V3::new(0.0, 0.08, 0.0), rad * (0.25 + 0.80 * u), 0.12, [1.0, 0.96, 0.84, 0.75 * fade], 12, 0.5, g.time * 3.2);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.12, 0.0), rad * (0.55 + 0.35 * u), 0.09, [c[0], c[1], c[2], 0.6 * fade], 10, 0.45, -g.time * 2.6);
+                add_glow(glow, base + V3::new(0.0, 0.2, 0.0), cam_r, cam_u, rad * 0.35, [1.0, 0.98, 0.86, 0.45 * fade]);
                 let hgt = 2.4 + rad * 0.55;
                 for k in 0..4 {
                     let yy = 0.7 + hgt * k as f32 / 3.0;
@@ -2962,7 +3076,7 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
                     add_glow(glow, p, cam_r, cam_u, 0.34 + 0.10 * (k % 2) as f32, [c[0] * 0.6 + 0.4, c[1] * 0.6 + 0.4, c[2] * 0.6 + 0.4, 0.78 * fade]);
                 }
             }
-            _ => {
+            3 => {
                 // Sky bolt: jagged ribbon from the clouds to the ground with a flicker and impact flash.
                 let hgt = fx.m.max(3.0);
                 let flick = 0.72 + 0.28 * (g.time * 46.0 + fx.pos.x).sin();
@@ -2981,6 +3095,176 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
                 add_glow(glow, fx.pos + V3::new(0.0, 0.5, 0.0), cam_r, cam_u, 2.2 + 2.0 * (1.0 - u), [0.90, 0.84, 1.0, 0.72 * fade * flick]);
                 add_glow(glow, pts[8], cam_r, cam_u, 1.4, halo);
             }
+            4 => {
+                // Stone spikes: a ring of jagged stone pillars erupts and sinks back.
+                let r = fx.m.max(1.5);
+                let base = fx.pos;
+                let grow = if u < 0.20 { (u / 0.20).powf(0.55) } else if u < 0.68 { 1.0 } else { 1.0 - ((u - 0.68) / 0.32).powf(1.4) * 0.88 };
+                let env = grow.clamp(0.0, 1.0);
+                add_ground_ring(glow, base, r * (0.30 + 0.70 * (u / 0.25).min(1.0)), 0.26, [c[0], c[1], c[2], 0.85 * (1.0 - 0.5 * u)], 36);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.04, 0.0), r * 0.80, 0.11, [1.0, 0.90, 0.66, 0.70 * (1.0 - u)], 9, 0.5, g.time * 1.6);
+                for k in 0..10 {
+                    let a = (k as f32 / 10.0) * std::f32::consts::TAU + 0.35 + 0.12 * (k % 3) as f32;
+                    let rr2 = r * (0.14 + 0.72 * (((k * 37) % 10) as f32 / 10.0));
+                    let sx = base.x + a.cos() * rr2;
+                    let sz = base.z + a.sin() * rr2;
+                    let sy = world::floor_at(sx, sz) + 0.04;
+                    let hgt = (1.15 + 1.35 * (((k * 53) % 7) as f32 / 7.0)) * r * 0.28 * env;
+                    let lean = 0.34 * ((((k * 29) % 5) as f32 / 5.0) - 0.5);
+                    let dir = V3::new(a.cos() * lean, 1.0, a.sin() * lean).norm();
+                    let wid = (0.34 + 0.10 * (k % 2) as f32) * r * 0.30 * (0.55 + 0.45 * env);
+                    let cc = [0.40 + 0.05 * (k % 3) as f32, 0.32 + 0.02 * (k % 2) as f32, 0.25, 0.96];
+                    let p0 = V3::new(sx, sy, sz);
+                    add_octahedron(alpha, p0 + dir * hgt * 0.55, wid, hgt * 0.62, wid, cc);
+                    add_glow(glow, p0 + dir * hgt, cam_r, cam_u, 0.40 + 0.10 * (k % 3) as f32, [0.96, 0.76, 0.42, 0.42 * fade + 0.10]);
+                    add_glow(glow, p0 + V3::new(0.0, 0.15, 0.0), cam_r, cam_u, 1.05 * env, [0.78, 0.62, 0.42, 0.30 * (1.0 - u)]);
+                }
+            }
+            5 => {
+                // Ice crystals: sharp blue shards burst up in a wide ring.
+                let r = fx.m.max(1.5);
+                let base = fx.pos;
+                let grow = if u < 0.16 { (u / 0.16).powf(0.55) } else if u < 0.72 { 1.0 } else { 1.0 - ((u - 0.72) / 0.28).powf(1.4) * 0.9 };
+                let env = grow.clamp(0.0, 1.0);
+                add_ground_ring(glow, base, r * (0.35 + 0.65 * (u / 0.22).min(1.0)), 0.24, [c[0], c[1], c[2], 0.85 * (1.0 - 0.45 * u)], 36);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.03, 0.0), r * 0.74, 0.12, [0.90, 0.98, 1.0, 0.80 * (1.0 - 0.5 * u)], 6, 0.55, g.time * 1.8);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.06, 0.0), r * 0.50, 0.09, [0.62, 0.86, 1.0, 0.75 * (1.0 - 0.5 * u)], 6, 0.5, -g.time * 2.4);
+                for k in 0..11 {
+                    let a = (k as f32 / 11.0) * std::f32::consts::TAU + 0.2;
+                    let rr2 = r * (0.16 + 0.74 * (((k * 41) % 11) as f32 / 11.0));
+                    let sx = base.x + a.cos() * rr2;
+                    let sz = base.z + a.sin() * rr2;
+                    let sy = world::floor_at(sx, sz) + 0.04;
+                    let hgt = (1.15 + 1.45 * (((k * 23) % 9) as f32 / 9.0)) * r * 0.28 * env;
+                    let wid = (0.22 + 0.09 * (k % 2) as f32) * r * 0.30 * (0.55 + 0.45 * env);
+                    let cc = if k % 3 == 0 { [0.90, 0.98, 1.0, 0.95] } else { [0.60, 0.88, 1.0, 0.93] };
+                    let p0 = V3::new(sx, sy, sz);
+                    add_octahedron(alpha, p0 + V3::new(0.0, hgt * 0.58, 0.0), wid, hgt * 0.68, wid, cc);
+                    add_glow(glow, p0 + V3::new(0.0, hgt * 0.75, 0.0), cam_r, cam_u, 0.42, [0.72, 0.94, 1.0, 0.45 * fade + 0.14]);
+                }
+                add_glow(glow, base + V3::new(0.0, 0.7 + 0.6 * u, 0.0), cam_r, cam_u, r * 0.55 * (1.0 - 0.3 * u), [0.80, 0.96, 1.0, 0.42 * fade + 0.10]);
+                for k in 0..12 {
+                    let a = k as f32 * 0.524 + g.time * 1.3;
+                    let rise = (u * 1.6 + k as f32 * 0.19) % 1.0;
+                    let p = base + V3::new(a.cos() * r * (0.35 + 0.45 * rise), 0.25 + rise * (2.2 + r * 0.22), a.sin() * r * (0.35 + 0.45 * rise));
+                    add_glow(glow, p, cam_r, cam_u, 0.26 + 0.12 * (k % 3) as f32, [0.88, 0.97, 1.0, 0.80 * fade + 0.08]);
+                }
+            }
+            6 => {
+                // Cyclone: stacked spinning rings form a funnel with a column of wind.
+                let r = fx.m.max(2.0);
+                let base = fx.pos;
+                let spin = g.time * 6.0;
+                let open = (u / 0.14).min(1.0) * ((1.0 - u) / 0.22).min(1.0);
+                let hgt = 2.6 + r * 0.62;
+                for k in 0..8 {
+                    let f = k as f32 / 7.0;
+                    let y = 0.22 + f * hgt * open;
+                    let rad = r * (0.26 + 0.72 * f) * (0.55 + 0.45 * open);
+                    add_ground_dash_ring(glow, base + V3::new(0.0, y, 0.0), rad, 0.17, [c[0], c[1], c[2], (0.38 + 0.42 * f) * (0.6 + 0.4 * fade)], 11, 0.5, spin + k as f32 * 0.9);
+                    add_ground_dash_ring(glow, base + V3::new(0.0, y + 0.03, 0.0), rad * 0.74, 0.10, [0.94, 0.90, 1.0, (0.20 + 0.24 * f) * (0.5 + 0.5 * fade)], 8, 0.45, -spin * 1.3 - k as f32 * 0.7);
+                }
+                for k in 0..5 {
+                    let f = k as f32 / 4.0;
+                    add_glow(glow, base + V3::new(0.0, 0.45 + f * hgt * 0.85, 0.0), cam_r, cam_u, r * (0.30 + 0.52 * f) * open, [c[0], c[1], c[2], 0.16 * fade + 0.04]);
+                }
+                for k in 0..16 {
+                    let a = k as f32 * 0.393 + spin * 1.6 + u * 2.4;
+                    let f = (k as f32 * 0.147 + u * 1.7) % 1.0;
+                    let rr2 = r * (0.26 + 0.72 * f) * open;
+                    let p = base + V3::new(a.cos() * rr2, 0.25 + f * hgt * open, a.sin() * rr2);
+                    add_glow(glow, p, cam_r, cam_u, 0.30 + 0.16 * f + 0.06 * (k % 2) as f32, [0.88, 0.82, 1.0, 0.55 * fade + 0.08]);
+                }
+                add_ground_ring(glow, base, r * (0.45 + 0.55 * (u / 0.25).min(1.0)), 0.26, [c[0], c[1], c[2], 0.62 * fade], 36);
+                add_glow(glow, base + V3::new(0.0, 0.35, 0.0), cam_r, cam_u, r * 0.55, [1.0, 0.96, 0.88, 0.24 * fade]);
+            }
+            7 => {
+                // Flame pillars: a ring of fire columns rises around the blast.
+                let r = fx.m.max(2.5);
+                let base = fx.pos;
+                let env = ((u / 0.16).min(1.0) * ((1.0 - u) / 0.55).min(1.0)).clamp(0.0, 1.0);
+                add_ground_ring(glow, base, r * (0.35 + 0.65 * (u / 0.3).min(1.0)), 0.26, [c[0], c[1], c[2], 0.85 * fade], 40);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.03, 0.0), r * 0.86, 0.12, [1.0, 0.86, 0.52, 0.75 * fade], 12, 0.5, g.time * 3.2);
+                for k in 0..7 {
+                    let a = k as f32 / 7.0 * std::f32::consts::TAU + 0.25;
+                    let rad = r * (0.56 + 0.14 * (k % 2) as f32);
+                    let bx = base.x + a.cos() * rad;
+                    let bz = base.z + a.sin() * rad;
+                    let by = world::floor_at(bx, bz) + 0.05;
+                    let col_h = (2.1 + 0.55 * (k % 3) as f32 + r * 0.16) * env;
+                    let wid = 0.78 + 0.08 * r;
+                    for j in 0..5 {
+                        let f = j as f32 / 4.0;
+                        let wob = 0.16 * (g.time * 12.0 + k as f32 * 1.7 + j as f32).sin() * f * env;
+                        let p = V3::new(bx + wob, by + 0.25 + f * col_h, bz + wob * 0.6);
+                        add_glow(glow, p, cam_r, cam_u, wid * (1.05 - 0.50 * f) * (0.5 + 0.5 * env), [c[0], c[1], c[2], 0.72 * (1.0 - f * 0.45) * fade + 0.08]);
+                        add_glow(glow, p, cam_r, cam_u, wid * (0.40 - 0.17 * f) * (0.5 + 0.5 * env), [1.0, 0.80, 0.40, 0.52 * (1.0 - f * 0.55) * fade + 0.06]);
+                    }
+                    for j in 0..3 {
+                        let rise = (g.time * 2.0 + k as f32 * 0.31 + j as f32 * 0.33) % 1.0;
+                        let p = V3::new(bx + 0.3 * (g.time * 3.0 + j as f32).sin(), by + 0.4 + rise * (col_h + 0.8), bz);
+                        add_glow(glow, p, cam_r, cam_u, 0.24 + 0.10 * (j % 2) as f32, [1.0, 0.72, 0.28, 0.62 * (1.0 - rise) * fade + 0.04]);
+                    }
+                }
+                add_glow(glow, base + V3::new(0.0, 0.8, 0.0), cam_r, cam_u, r * 0.45, [1.0, 0.60, 0.22, 0.20 * fade]);
+            }
+            8 => {
+                // Ground shock: a fast ring plus jagged fissures that crawl outward.
+                let r = fx.m.max(2.0);
+                let base = fx.pos;
+                let grow = (u / 0.32).min(1.0);
+                let f8 = (1.0 - u).powf(0.9);
+                add_ground_ring(glow, base, r * (0.30 + 0.70 * grow), 0.30 + 0.28 * (1.0 - u), [c[0], c[1], c[2], 0.92 * f8], 48);
+                add_ground_ring(glow, base + V3::new(0.0, 0.05, 0.0), r * (0.16 + 0.50 * grow), 0.14, [1.0, 0.95, 0.78, 0.72 * f8], 36);
+                add_ground_dash_ring(glow, base + V3::new(0.0, 0.08, 0.0), r * (0.25 + 0.65 * grow), 0.11, [c[0], c[1], c[2], 0.75 * f8], 10, 0.5, g.time * 2.4);
+                for k in 0..9 {
+                    let a0 = k as f32 / 9.0 * std::f32::consts::TAU + (k % 2) as f32 * 0.24 + 0.12;
+                    let len = r * (0.58 + 0.36 * (((k * 41) % 9) as f32 / 9.0)) * grow;
+                    let mut pts = [V3::ZERO; 6];
+                    for (j, p) in pts.iter_mut().enumerate() {
+                        let tt = j as f32 / 5.0;
+                        let wig = if j == 0 || j == 5 { 0.0 } else { ((((k * 17 + j * 31) % 7) as f32 / 7.0) - 0.5) * 0.85 };
+                        let ang = a0 + wig * tt;
+                        let rr2 = len * tt;
+                        let x = base.x + ang.cos() * rr2;
+                        let z = base.z + ang.sin() * rr2;
+                        *p = V3::new(x, world::floor_at(x, z) + 0.10, z);
+                    }
+                    add_trail(glow, &pts, g.cam_pos, 0.92 * (1.0 - 0.22 * u) + 0.18, [c[0], c[1], c[2], 0.92 * f8]);
+                    add_trail(glow, &pts, g.cam_pos, 0.40, [1.0, 0.96, 0.82, 0.85 * f8]);
+                    add_glow(glow, pts[5], cam_r, cam_u, 1.15, [c[0], c[1], c[2], 0.48 * f8]);
+                    add_glow(glow, pts[4], cam_r, cam_u, 0.72, [1.0, 0.92, 0.70, 0.44 * f8]);
+                    add_glow(glow, pts[3], cam_r, cam_u, 0.60, [1.0, 0.86, 0.56, 0.36 * f8]);
+                    add_glow(glow, pts[2], cam_r, cam_u, 0.56, [1.0, 0.86, 0.56, 0.34 * f8]);
+                }
+                add_glow(glow, base + V3::new(0.0, 0.55, 0.0), cam_r, cam_u, r * 0.55 * (1.0 - 0.35 * u), [c[0], c[1], c[2], 0.36 * f8]);
+                add_glow(glow, base + V3::new(0.0, 0.25, 0.0), cam_r, cam_u, r * 0.26, [1.0, 0.95, 0.82, 0.52 * f8]);
+            }
+            _ => {
+                // Sky rift: an elemental tear opens high above and drops shafts of light.
+                let r = fx.m.max(2.0);
+                let env = ((u / 0.16).min(1.0) * ((1.0 - u) / 0.28).min(1.0)).clamp(0.0, 1.0);
+                let ctr = fx.pos + V3::new(0.0, 9.5 + r * 1.0, 0.0);
+                let pr = r * 1.55;
+                for k in 0..14 {
+                    let a = k as f32 / 14.0 * std::f32::consts::TAU + g.time * 0.9;
+                    let p = ctr + V3::new(a.cos() * pr, a.sin() * pr * 0.40, a.sin() * pr * 0.30);
+                    add_glow(glow, p, cam_r, cam_u, (1.05 + r * 0.26) * env, [c[0], c[1], c[2], 0.18 * env]);
+                    add_glow(glow, p, cam_r, cam_u, (0.45 + r * 0.07) * env, [1.0, 0.94, 0.82, 0.30 * env]);
+                }
+                add_glow(glow, ctr, cam_r, cam_u, r * 1.6 * env, [c[0], c[1], c[2], 0.12 * env]);
+                add_glow(glow, ctr, cam_r, cam_u, r * 0.7 * env, [1.0, 0.92, 0.78, 0.22 * env]);
+                for k in 0..5 {
+                    let a = k as f32 * 1.257 + g.time * 0.8;
+                    let gx = fx.pos.x + a.cos() * r * 0.95;
+                    let gz = fx.pos.z + a.sin() * r * 0.95;
+                    let gy = world::floor_at(gx, gz);
+                    let pts = [ctr + V3::new(a.cos() * r * 1.2, -r * 0.35, a.sin() * r * 0.35), V3::new(gx, gy + 0.12, gz)];
+                    add_trail(glow, &pts, g.cam_pos, 0.85 * env, [c[0], c[1], c[2], 0.10 * env]);
+                    add_trail(glow, &pts, g.cam_pos, 0.28 * env, [1.0, 0.92, 0.80, 0.08 * env]);
+                    add_glow(glow, V3::new(gx, gy + 0.3, gz), cam_r, cam_u, 0.95 * env, [c[0], c[1], c[2], 0.20 * env]);
+                }
+            }
         }
     }
 
@@ -2995,6 +3279,8 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         add_ground_dash_ring(glow, base, rr, 0.13 + 0.09 * u, [c[0], c[1], c[2], 0.75 + 0.25 * u], 12, 0.55, g.time * 1.8);
         add_ground_ring(glow, base + V3::new(0.0, 0.02, 0.0), rr * 0.62, 0.08, [1.0, 0.97, 0.88, 0.55], 24);
         add_ground_dash_ring(glow, base + V3::new(0.0, 0.02, 0.0), rr * 0.62, 0.10, [c[0], c[1], c[2], 0.85], 6, 0.4, -g.time * 2.6);
+        add_ground_dash_ring(glow, base + V3::new(0.0, 0.03, 0.0), rr * 1.35, 0.06, [1.0, 0.97, 0.88, 0.45 + 0.2 * u], 16, 0.35, g.time * 2.4);
+        add_glow(glow, base + V3::new(0.0, 0.35 + 0.6 * u, 0.0), cam_r, cam_u, 0.6 + 0.8 * u, [c[0], c[1], c[2], 0.45]);
         for k in 0..6 {
             let a = k as f32 * 1.047 + g.time * 1.8;
             let dx = a.cos() * rr;
@@ -3007,9 +3293,76 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
             let hgt = ((g.time * 2.2 + k as f32 * 0.7) % 1.0) * (1.4 + 1.6 * u);
             add_glow(glow, base + V3::new(a.cos() * rr * 0.7, 0.3 + hgt, a.sin() * rr * 0.7), cam_r, cam_u, 0.28, [c[0], c[1], c[2], 0.75 * (1.0 - hgt / (2.6 + 1.0 * u))]);
         }
+        // Element-flavoured charge show.
+        match el.min(4) {
+            0 => {
+                // Fire: flame tongues spiral up around the caster.
+                for k in 0..6 {
+                    let a = k as f32 * 1.047 + g.time * 2.8;
+                    let rise = (g.time * 1.5 + k as f32 * 0.23) % 1.0;
+                    let rad2 = rr * (0.95 - 0.45 * rise);
+                    let p = base + V3::new(a.cos() * rad2, 0.25 + rise * (1.8 + 1.4 * u), a.sin() * rad2);
+                    let f = 1.0 - rise;
+                    add_glow(glow, p, cam_r, cam_u, 0.46 + 0.30 * u + 0.2 * f, [1.0, 0.44, 0.12, 0.55 * f + 0.12]);
+                    add_glow(glow, p, cam_r, cam_u, 0.22 + 0.10 * u, [1.0, 0.86, 0.44, 0.70 * f + 0.1]);
+                }
+            }
+            1 => {
+                // Earth: stones orbit the ring at hand height.
+                for k in 0..6 {
+                    let a = k as f32 * 1.047 + g.time * 2.0;
+                    let bx = base.x + a.cos() * rr * 0.92;
+                    let bz = base.z + a.sin() * rr * 0.92;
+                    let by = world::floor_at(bx, bz) + 0.40 + 0.22 * ((a * 2.0 + g.time * 2.6).sin().abs());
+                    let sz = (0.16 + 0.08 * u) * (0.8 + 0.3 * (k % 2) as f32);
+                    add_octahedron(alpha, V3::new(bx, by, bz), sz, sz * 1.25, sz, [0.62, 0.46, 0.26, 0.95]);
+                    add_glow(glow, V3::new(bx, by, bz), cam_r, cam_u, sz * 3.4, [0.96, 0.74, 0.40, 0.40]);
+                }
+            }
+            2 => {
+                // Frost: ice shards grow from the ring and hover.
+                for k in 0..6 {
+                    let a = k as f32 * 1.047 - g.time * 1.6;
+                    let bx = base.x + a.cos() * rr * 0.86;
+                    let bz = base.z + a.sin() * rr * 0.86;
+                    let by = world::floor_at(bx, bz) + 0.72 + 0.14 * (g.time * 3.0 + k as f32).sin();
+                    add_octahedron(alpha, V3::new(bx, by, bz), 0.11 + 0.04 * u, 0.46 + 0.18 * u, 0.11 + 0.04 * u, [0.66, 0.92, 1.0, 0.92]);
+                    add_glow(glow, V3::new(bx, by, bz), cam_r, cam_u, 0.62 + 0.2 * u, [0.44, 0.80, 1.0, 0.42]);
+                    add_glow(glow, V3::new(bx, by + 0.3, bz), cam_r, cam_u, 0.24, [0.94, 0.99, 1.0, 0.65]);
+                }
+            }
+            3 => {
+                // Storm: small arcs jump between the ring and the caster's hands.
+                let flick = 0.65 + 0.35 * (g.time * 36.0).sin();
+                let hand = g.player.pos + V3::new(0.0, 1.25 + 0.45 * u, 0.0);
+                for k in 0..4 {
+                    let a = k as f32 * 1.571 + g.time * 5.2;
+                    let p0 = V3::new(base.x + a.cos() * rr, base.y + 0.12, base.z + a.sin() * rr);
+                    let p1 = p0 + (hand - p0) * 0.36 + V3::new(a.sin() * 0.5, 0.35, -a.cos() * 0.5);
+                    let p2 = p0 + (hand - p0) * 0.72 + V3::new(-a.sin() * 0.4, 0.25, a.cos() * 0.4);
+                    let pts = [p0, p1, p2, hand];
+                    add_trail(glow, &pts, g.cam_pos, 0.20, [0.66, 0.52, 1.0, 0.85 * flick]);
+                    add_trail(glow, &pts, g.cam_pos, 0.08, [0.96, 0.92, 1.0, 0.90 * flick]);
+                }
+                add_glow(glow, hand, cam_r, cam_u, 0.95 + 0.65 * u, [0.72, 0.58, 1.0, 0.50 * flick + 0.1]);
+                add_glow(glow, hand, cam_r, cam_u, 0.42 + 0.2 * u, [0.95, 0.92, 1.0, 0.75]);
+            }
+            _ => {
+                // Strength: four gold plates orbit and pulse while the power builds.
+                for k in 0..4 {
+                    let a = k as f32 * 1.571 + g.time * 1.5;
+                    let bx = base.x + a.cos() * rr * 0.95;
+                    let bz = base.z + a.sin() * rr * 0.95;
+                    let by = base.y + 0.45 + 0.30 * (g.time * 3.4 + k as f32 * 1.4).sin() * u;
+                    add_octahedron(alpha, V3::new(bx, by, bz), 0.24 + 0.08 * u, 0.28 + 0.10 * u, 0.24 + 0.08 * u, [1.0, 0.78, 0.32, 0.95]);
+                    add_glow(glow, V3::new(bx, by, bz), cam_r, cam_u, 1.05 + 0.45 * u, [1.0, 0.70, 0.24, 0.42]);
+                }
+                add_glow(glow, base + V3::new(0.0, 0.9 + 0.6 * u, 0.0), cam_r, cam_u, 1.5 + 1.2 * u, [1.0, 0.78, 0.34, 0.35]);
+            }
+        }
     }
 
-    // Pending skill blasts (HTML boom fx): a ground target ring and a falling meteor.
+    // Pending skill blasts: each cast style has its own target mark and falling body.
     for b in &g.booms {
         let c = b.color;
         let lead = b.t.max(0.0);
@@ -3017,20 +3370,132 @@ fn build_dynamic(g: &Game, opaque: &mut Vec<WorldVertex>, alpha: &mut Vec<WorldV
         let gr = b.radius * (0.22 + 0.78 * u);
         let gy = b.pos.y.max(world::floor_at(b.pos.x, b.pos.z) + 0.14);
         let gc = V3::new(b.pos.x, gy, b.pos.z);
+        let seed = b.pos.x * 1.7 + b.pos.z * 2.3;
+        // Target mark.
         add_ground_ring(glow, gc, gr, 0.18 + 0.26 * u, [c[0], c[1], c[2], 0.5 + 0.4 * u], 44);
-        add_ground_dash_ring(glow, gc + V3::new(0.0, 0.03, 0.0), gr * 0.68, 0.12, [c[0] * 0.5 + 0.5, c[1] * 0.5 + 0.5, c[2] * 0.5 + 0.5, 0.75], 8, 0.45, g.time * 3.0);
+        match b.style {
+            2 => {
+                // Frost: two counter-rotating rings with ice motes.
+                add_ground_dash_ring(glow, gc + V3::new(0.0, 0.03, 0.0), gr * 0.78, 0.12, [0.72, 0.92, 1.0, 0.80], 6, 0.55, g.time * 1.6);
+                add_ground_dash_ring(glow, gc + V3::new(0.0, 0.05, 0.0), gr * 0.50, 0.10, [0.90, 0.98, 1.0, 0.85], 6, 0.5, -g.time * 2.2);
+                for k in 0..6 {
+                    let a = k as f32 * 1.047 + g.time * 1.2;
+                    add_glow(glow, gc + V3::new(a.cos() * gr * 0.9, 0.30, a.sin() * gr * 0.9), cam_r, cam_u, 0.30, [0.78, 0.95, 1.0, 0.75]);
+                }
+            }
+            3 => {
+                // Thunder: spiked ring and small crackles over the target.
+                add_ground_dash_ring(glow, gc + V3::new(0.0, 0.04, 0.0), gr * 0.82, 0.16, [0.92, 0.86, 1.0, 0.85], 9, 0.5, g.time * 4.0);
+                add_ground_dash_ring(glow, gc + V3::new(0.0, 0.06, 0.0), gr * 0.52, 0.12, [0.74, 0.62, 1.0, 0.85], 7, 0.45, -g.time * 5.0);
+                let flick = 0.6 + 0.4 * (g.time * 40.0 + seed).sin();
+                let pts = [gc + V3::new(0.0, 0.4, 0.0), gc + V3::new(gr * 0.22, 1.6 + 1.2 * (1.0 - u), gr * 0.16), gc + V3::new(-gr * 0.18, 3.4 + 2.2 * (1.0 - u), -gr * 0.12)];
+                add_trail(glow, &pts, g.cam_pos, 0.30, [0.80, 0.68, 1.0, 0.75 * flick]);
+                add_trail(glow, &pts, g.cam_pos, 0.12, [0.96, 0.92, 1.0, 0.9 * flick]);
+            }
+            4 => {
+                // Golden fist: heavy crosshair ticks and a wide gold ring.
+                for k in 0..4 {
+                    let a = k as f32 * 1.571 + 0.785;
+                    let pts = [gc + V3::new(a.cos() * gr * 1.12, 0.05, a.sin() * gr * 1.12), gc + V3::new(a.cos() * gr * 1.38, 0.05, a.sin() * gr * 1.38)];
+                    add_trail(glow, &pts, g.cam_pos, 0.34, [1.0, 0.82, 0.42, 0.8]);
+                }
+                add_ground_dash_ring(glow, gc + V3::new(0.0, 0.03, 0.0), gr * 0.72, 0.14, [1.0, 0.86, 0.50, 0.85], 10, 0.55, g.time * 2.6);
+            }
+            6 => {
+                // Fissure: dashed warning ring across the target.
+                add_ground_dash_ring(glow, gc + V3::new(0.0, 0.04, 0.0), gr * 0.66, 0.14, [c[0] * 0.5 + 0.5, c[1] * 0.5 + 0.5, c[2] * 0.5 + 0.5, 0.80], 7, 0.4, g.time * 2.0);
+            }
+            _ => {
+                add_ground_dash_ring(glow, gc + V3::new(0.0, 0.03, 0.0), gr * 0.68, 0.12, [c[0] * 0.5 + 0.5, c[1] * 0.5 + 0.5, c[2] * 0.5 + 0.5, 0.75], 8, 0.45, g.time * 3.0);
+                add_ground_dash_ring(glow, gc + V3::new(0.0, 0.05, 0.0), gr * 0.45, 0.10, [1.0, 0.96, 0.84, 0.85], 8, 0.4, -g.time * 3.0);
+            }
+        }
+        add_glow(glow, gc + V3::new(0.0, 0.6, 0.0), cam_r, cam_u, gr * 0.7, [c[0], c[1], c[2], 0.35 + 0.2 * u]);
+        if b.style == 5 {
+            continue; // Instant burst: there is no falling body.
+        }
         // Falling body: high above at first, slams into the ring as the timer ends.
         let fall = 27.0 + 14.0 * b.big;
         let hgt = lead * fall;
-        let rock = gc + V3::new(0.0, 0.9 + hgt, 0.0);
+        let body = gc + V3::new(0.0, 0.9 + hgt, 0.0);
         let size = 0.9 + 0.55 * b.big;
-        add_octahedron(alpha, rock, size * 0.7, size, size * 0.7, [c[0] * 0.55 + 0.25, c[1] * 0.55 + 0.15, c[2] * 0.55 + 0.10, 0.96]);
-        add_glow(glow, rock + V3::new(0.0, 0.3, 0.0), cam_r, cam_u, size * 5.5, [c[0], c[1], c[2], 0.55]);
-        add_glow(glow, rock, cam_r, cam_u, size * 2.4, [1.0, 0.95, 0.82, 0.8]);
-        let trail_n = 5usize;
-        for k in 1..=trail_n {
-            let tp = rock + V3::new(0.0, k as f32 * 1.15 * (0.6 + 0.3 * b.big), 0.0);
-            add_glow(glow, tp, cam_r, cam_u, size * (2.6 - 0.35 * k as f32), [c[0], c[1], c[2], 0.5 - 0.08 * k as f32]);
+        match b.style {
+            1 => {
+                // Fireball: white-orange sphere with a long flame tail.
+                let pulse = 1.0 + 0.08 * (g.time * 26.0).sin();
+                add_octahedron(alpha, body, size * 0.62 * pulse, size * 0.86 * pulse, size * 0.62 * pulse, [1.0, 0.56, 0.16, 0.98]);
+                add_glow(glow, body + V3::new(0.0, 0.2, 0.0), cam_r, cam_u, size * 5.4, [1.0, 0.44, 0.14, 0.32]);
+                add_glow(glow, body, cam_r, cam_u, size * 2.4, [1.0, 0.82, 0.38, 0.58]);
+                add_glow(glow, body, cam_r, cam_u, size * 1.0, [1.0, 0.97, 0.82, 0.80]);
+                for k in 1..=6 {
+                    let tp = body + V3::new(0.0, k as f32 * 1.10 * (0.6 + 0.25 * b.big), 0.0);
+                    let f = k as f32 / 6.0;
+                    add_glow(glow, tp, cam_r, cam_u, size * (2.3 - 1.4 * f), [1.0, 0.50 - 0.18 * f, 0.12, 0.34 * (1.0 - f) + 0.04]);
+                }
+                for k in 0..4 {
+                    let a = k as f32 * 1.571 + g.time * 7.0;
+                    add_glow(glow, body + V3::new(a.cos() * size * 0.9, (a.sin() * 0.6) * size, a.sin() * size * 0.9), cam_r, cam_u, size * 0.9, [1.0, 0.70, 0.26, 0.75]);
+                }
+            }
+            2 => {
+                // Ice orb: tall faceted crystal in blue-white light.
+                add_octahedron(alpha, body, size * 0.52, size * 1.40, size * 0.52, [0.62, 0.90, 1.0, 0.96]);
+                add_octahedron(alpha, body + V3::new(0.0, 0.2, 0.0), size * 0.26, size * 0.70, size * 0.26, [0.90, 0.98, 1.0, 0.95]);
+                add_glow(glow, body, cam_r, cam_u, size * 4.6, [0.40, 0.76, 1.0, 0.32]);
+                add_glow(glow, body, cam_r, cam_u, size * 1.9, [0.82, 0.96, 1.0, 0.60]);
+                for k in 1..=5 {
+                    let tp = body + V3::new(0.0, k as f32 * 1.1 * (0.6 + 0.3 * b.big), 0.0);
+                    add_glow(glow, tp, cam_r, cam_u, size * (1.9 - 0.26 * k as f32), [0.55, 0.86, 1.0, 0.30 - 0.045 * k as f32]);
+                }
+                for k in 0..5 {
+                    let a = k as f32 * 1.257 + g.time * 4.0;
+                    add_glow(glow, body + V3::new(a.cos() * size * 1.1, (k as f32 * 1.1 - 2.2) * size * 0.6, a.sin() * size * 1.1), cam_r, cam_u, size * 0.42, [0.90, 0.98, 1.0, 0.85]);
+                }
+            }
+            3 => {
+                // Thunder ball: flickering violet-white core with forked arcs.
+                let flick = 0.7 + 0.3 * (g.time * 44.0 + seed).sin();
+                add_glow(glow, body, cam_r, cam_u, size * 5.2 * flick, [0.62, 0.46, 1.0, 0.34]);
+                add_glow(glow, body, cam_r, cam_u, size * 2.2 * flick, [0.92, 0.86, 1.0, 0.62]);
+                add_glow(glow, body, cam_r, cam_u, size * 0.95, [1.0, 1.0, 1.0, 0.85]);
+                for k in 0..3 {
+                    let a = k as f32 * 2.094 + g.time * 18.0;
+                    let side = V3::new(a.cos(), 0.0, a.sin()) * (size * 1.3);
+                    let pts = [body, body + side + V3::new(0.0, size * 0.5, 0.0), body + side * 0.4 - V3::new(0.0, size * 0.9, 0.0), body + V3::new(0.0, size * 1.9, 0.0)];
+                    add_trail(glow, &pts, g.cam_pos, 0.24, [0.84, 0.76, 1.0, 0.85 * flick]);
+                }
+                for k in 1..=5 {
+                    let tp = body + V3::new((((k * 37) % 5) as f32 - 2.0) * 0.22 * size, k as f32 * 1.125 * size, (((k * 53) % 5) as f32 - 2.0) * 0.20 * size);
+                    add_glow(glow, tp, cam_r, cam_u, size * (1.6 - 0.2 * k as f32), [0.80, 0.70, 1.0, (0.36 - 0.05 * k as f32) * flick]);
+                }
+            }
+            4 => {
+                // Golden fist: bright sun-gold knuckle block with a blazing tail.
+                let pulse = 1.0 + 0.06 * (g.time * 22.0).sin();
+                add_octahedron(alpha, body, size * 0.86 * pulse, size * 0.80 * pulse, size * 0.86 * pulse, [1.0, 0.80, 0.34, 0.98]);
+                add_octahedron(alpha, body + V3::new(0.0, -size * 0.45, 0.0), size * 0.92 * pulse, size * 0.34, size * 0.92 * pulse, [1.0, 0.90, 0.56, 0.97]);
+                for k in 0..3 {
+                    let ox = (k as f32 - 1.0) * size * 0.62;
+                    add_glow(glow, body + V3::new(ox, -size * 0.72, 0.0), cam_r, cam_u, size * 0.44, [1.0, 0.95, 0.72, 0.9]);
+                }
+                add_glow(glow, body, cam_r, cam_u, size * 5.4, [1.0, 0.70, 0.24, 0.34]);
+                add_glow(glow, body, cam_r, cam_u, size * 2.4, [1.0, 0.88, 0.52, 0.62]);
+                for k in 1..=7 {
+                    let tp = body + V3::new(0.0, k as f32 * 1.15 * (0.6 + 0.25 * b.big), 0.0);
+                    let f = k as f32 / 7.0;
+                    add_glow(glow, tp, cam_r, cam_u, size * (2.7 - 1.6 * f), [1.0, 0.80 - 0.18 * f, 0.34, 0.32 * (1.0 - f) + 0.04]);
+                }
+            }
+            _ => {
+                // Rock: the classic falling stone body.
+                add_octahedron(alpha, body, size * 0.7, size, size * 0.7, [c[0] * 0.55 + 0.25, c[1] * 0.55 + 0.15, c[2] * 0.55 + 0.10, 0.96]);
+                add_glow(glow, body + V3::new(0.0, 0.3, 0.0), cam_r, cam_u, size * 5.5, [c[0], c[1], c[2], 0.55]);
+                add_glow(glow, body, cam_r, cam_u, size * 2.4, [1.0, 0.95, 0.82, 0.8]);
+                for k in 1..=5 {
+                    let tp = body + V3::new(0.0, k as f32 * 1.15 * (0.6 + 0.3 * b.big), 0.0);
+                    add_glow(glow, tp, cam_r, cam_u, size * (2.6 - 0.35 * k as f32), [c[0], c[1], c[2], 0.5 - 0.08 * k as f32]);
+                }
+            }
         }
         // A thin pillar of light marks the landing spot.
         add_glow(glow, gc + V3::new(0.0, 2.2, 0.0), cam_r, cam_u, gr * 0.9, [c[0], c[1], c[2], 0.20 + 0.16 * u]);

@@ -2,7 +2,7 @@
 //! OpenGL ES path, so UI layout and text can be reviewed on a desktop.
 
 use aetheria::game::Game;
-use aetheria::math::{rgba, V3};
+use aetheria::math::V3;
 use aetheria::ui::{self, UiBatch};
 use std::io::Write;
 
@@ -34,7 +34,7 @@ impl Canvas {
         d[2] = c[2] * a + d[2] * (1.0 - a);
         d[3] = 1.0;
     }
-    fn tri(&mut self, a: (f32, f32, [f32; 4]), b: (f32, f32, [f32; 4]), c: (f32, f32, [f32; 4])) {
+    fn tri(&mut self, a: (f32, f32, f32, f32, [f32; 4]), b: (f32, f32, f32, f32, [f32; 4]), c: (f32, f32, f32, f32, [f32; 4])) {
         let ss = self.ss as f32;
         let (x0, y0) = (a.0 * ss, a.1 * ss);
         let (x1, y1) = (b.0 * ss, b.1 * ss);
@@ -43,6 +43,8 @@ impl Canvas {
         if den.abs() < 1e-7 {
             return;
         }
+        // Untextured shapes all sample the white atlas texel; skip the lookup for them.
+        let flat = a.2 == b.2 && b.2 == c.2 && a.3 == b.3 && b.3 == c.3;
         let minx = x0.min(x1).min(x2).floor().max(0.0) as usize;
         let maxx = (x0.max(x1).max(x2).ceil() as usize).min(self.w * self.ss);
         let miny = y0.min(y1).min(y2).floor().max(0.0) as usize;
@@ -56,12 +58,20 @@ impl Canvas {
                 let w1 = ((y2 - y0) * (pxf - x2) + (x0 - x2) * (py - y2)) / den;
                 let w2 = 1.0 - w0 - w1;
                 if w0 >= eps && w1 >= eps && w2 >= eps {
-                    let col = [
-                        a.2[0] * w0 + b.2[0] * w1 + c.2[0] * w2,
-                        a.2[1] * w0 + b.2[1] * w1 + c.2[1] * w2,
-                        a.2[2] * w0 + b.2[2] * w1 + c.2[2] * w2,
-                        a.2[3] * w0 + b.2[3] * w1 + c.2[3] * w2,
+                    let mut col = [
+                        a.4[0] * w0 + b.4[0] * w1 + c.4[0] * w2,
+                        a.4[1] * w0 + b.4[1] * w1 + c.4[1] * w2,
+                        a.4[2] * w0 + b.4[2] * w1 + c.4[2] * w2,
+                        a.4[3] * w0 + b.4[3] * w1 + c.4[3] * w2,
                     ];
+                    if !flat {
+                        let u = a.2 * w0 + b.2 * w1 + c.2 * w2;
+                        let v = a.3 * w0 + b.3 * w1 + c.3 * w2;
+                        let tex = aetheria::assets::sample(u, v);
+                        for k in 0..4 {
+                            col[k] *= tex[k];
+                        }
+                    }
                     self.blend(x, y, col);
                 }
             }
@@ -69,7 +79,11 @@ impl Canvas {
     }
     fn draw_batch(&mut self, verts: &[ui::UiVertex]) {
         for t in verts.chunks_exact(3) {
-            self.tri((t[0].x, t[0].y, t[0].color), (t[1].x, t[1].y, t[1].color), (t[2].x, t[2].y, t[2].color));
+            self.tri(
+                (t[0].x, t[0].y, t[0].u, t[0].v, t[0].color),
+                (t[1].x, t[1].y, t[1].u, t[1].v, t[1].color),
+                (t[2].x, t[2].y, t[2].u, t[2].v, t[2].color),
+            );
         }
     }
     fn write_ppm(&self, path: &str) {

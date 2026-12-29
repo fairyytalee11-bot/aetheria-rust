@@ -1,6 +1,7 @@
 //! Immediate-mode HUD geometry. Everything is triangles, so the renderer needs
 //! only one tiny untextured shader for all UI, text, icons and the sky.
 
+use crate::assets;
 use crate::font;
 use crate::math::{clamp, rgba};
 
@@ -9,6 +10,8 @@ use crate::math::{clamp, rgba};
 pub struct UiVertex {
     pub x: f32,
     pub y: f32,
+    pub u: f32,
+    pub v: f32,
     pub color: [f32; 4],
 }
 
@@ -105,9 +108,9 @@ pub fn potion_hit(w: f32, h: f32) -> Hit {
     let (_, sy, _, _) = stats_rect(w, h);
     Hit {
         btn: Btn::Potion,
-        x: 129.0 * s,
+        x: 112.0 * s,
         y: sy + 75.0 * s,
-        w: 58.0 * s,
+        w: 76.0 * s,
         h: 19.0 * s,
     }
 }
@@ -354,7 +357,63 @@ impl UiBatch {
         self.v.clear();
     }
     pub fn vert(&mut self, x: f32, y: f32, c: [f32; 4]) {
-        self.v.push(UiVertex { x, y, color: c });
+        let (u, v) = assets::white_uv();
+        self.v.push(UiVertex { x, y, u, v, color: c });
+    }
+    pub fn vert_uv(&mut self, x: f32, y: f32, u: f32, v: f32, c: [f32; 4]) {
+        self.v.push(UiVertex { x, y, u, v, color: c });
+    }
+    /// Textured quad from the button atlas. The tint multiplies the texture.
+    pub fn sprite_uv(&mut self, x: f32, y: f32, w: f32, h: f32, u0: f32, v0: f32, u1: f32, v1: f32, tint: [f32; 4]) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.vert_uv(x, y, u0, v0, tint);
+        self.vert_uv(x + w, y, u1, v0, tint);
+        self.vert_uv(x + w, y + h, u1, v1, tint);
+        self.vert_uv(x, y, u0, v0, tint);
+        self.vert_uv(x + w, y + h, u1, v1, tint);
+        self.vert_uv(x, y + h, u0, v1, tint);
+    }
+    pub fn sprite(&mut self, x: f32, y: f32, w: f32, h: f32, name: &str, tint: [f32; 4]) {
+        let sp = assets::sprite(name);
+        let (u0, v0, u1, v1) = assets::sprite_uv(sp);
+        self.sprite_uv(x, y, w, h, u0, v0, u1, v1, tint);
+    }
+    /// Round pack icon centred on (cx, cy) with a visible circle radius of about `r`.
+    pub fn orb(&mut self, cx: f32, cy: f32, r: f32, name: &str, tint: [f32; 4]) {
+        let canvas = r * 2.14;
+        // Pack icons sit a little above the canvas centre because of the drop shadow.
+        self.sprite(cx - canvas * 0.5, cy - canvas * 0.5 + r * 0.055, canvas, canvas, name, tint);
+    }
+    /// Rectangular pack plate stretched as a 3-slice (ornate caps keep their shape).
+    /// Active plates use the lit gold plate from the atlas.
+    pub fn plate_rect(&mut self, x: f32, y: f32, w: f32, h: f32, active: bool) {
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let sp = assets::sprite(if active { "template_rect_on" } else { "template_rect" });
+        let (u0, v0, u1, v1) = assets::sprite_uv(sp);
+        let du = u1 - u0;
+        let cap = 48.0 / sp.w as f32;
+        let cw = (h * 0.375).min(w * 0.5);
+        let tint = [1.0, 1.0, 1.0, 1.0];
+        if w <= cw * 2.0 + 0.5 {
+            self.sprite_uv(x, y, w, h, u0, v0, u1, v1, tint);
+        } else {
+            self.sprite_uv(x, y, cw, h, u0, v0, u0 + du * cap, v1, tint);
+            self.sprite_uv(x + cw, y, w - cw * 2.0, h, u0 + du * cap, v0, u1 - du * cap, v1, tint);
+            self.sprite_uv(x + w - cw, y, cw, h, u1 - du * cap, v0, u1, v1, tint);
+        }
+    }
+    pub fn plate(&mut self, hit: &Hit, active: bool) {
+        self.plate_rect(hit.x, hit.y, hit.w, hit.h, active);
+    }
+    /// Square pack tile (template_square) fitted to a small hit rect.
+    pub fn tile(&mut self, hit: &Hit, name: &str) {
+        let side = hit.w.min(hit.h) * 1.32;
+        let tint = [1.0, 1.0, 1.0, 1.0];
+        self.sprite(hit.cx() - side * 0.5, hit.cy() - side * 0.5, side, side, name, tint);
     }
     pub fn tri(&mut self, a: [f32; 2], b: [f32; 2], c: [f32; 2], col: [f32; 4]) {
         self.vert(a[0], a[1], col);
@@ -520,64 +579,7 @@ impl UiBatch {
     pub fn panel(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
         self.fantasy_panel(x, y, w, h, r);
     }
-    /// HTML gold material: `linear-gradient(145deg,#ffe09a,#d79b34)` plus a soft drop shadow.
-    fn gold_fill(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) {
-        self.rounded_rect(x, y + 5.0, w, h, r + 4.0, rgba(0x000000, 0.10));
-        self.rounded_rect(x, y + 3.0, w, h, r + 1.0, rgba(0x000000, 0.18));
-        self.rounded_rect(x, y, w, h, r, rgba(0xD79B34, 1.0));
-        // Upper-left light of the 145deg gradient.
-        self.rounded_rect(x, y, w, h * 0.55, r, rgba(0xFFE09A, 0.55));
-        self.rounded_rect(x, y, w, h * 0.30, r, rgba(0xFFF2CC, 0.30));
-    }
-    /// Gold primary button: HTML `.ov .pri` / `.seg button.on` material.
-    pub fn gold_button(&mut self, hit: &Hit, r: f32) {
-        self.gold_fill(hit.x, hit.y, hit.w, hit.h, r);
-    }
-    /// Glass button: HTML `.gb` material (`rgba(18,24,44,.52)` fill, thin warm border).
-    /// Active uses the HTML gold gradient `rgba(255,217,138,.55) -> rgba(214,150,50,.5)`.
-    pub fn glass_button(&mut self, hit: &Hit, r: f32, active: bool) {
-        if active {
-            self.rounded_rect(hit.x, hit.y + 4.0, hit.w, hit.h, r + 3.0, rgba(0x000000, 0.10));
-            self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xD69632, 0.80));
-            self.rounded_rect(hit.x, hit.y, hit.w, hit.h * 0.55, r, rgba(0xFFD98A, 0.55));
-            self.rounded_rect(hit.x, hit.y, hit.w, hit.h * 0.28, r, rgba(0xFFEAC0, 0.28));
-            return;
-        }
-        self.rounded_rect(hit.x, hit.y + 4.0, hit.w, hit.h, r + 3.0, rgba(0x000000, 0.10));
-        self.rounded_rect(hit.x, hit.y + 2.0, hit.w, hit.h, r + 1.0, rgba(0x000000, 0.12));
-        self.rounded_rect(hit.x, hit.y, hit.w, hit.h, r, rgba(0xFFECBE, 0.22));
-        self.rounded_rect(hit.x + 1.0, hit.y + 1.0, hit.w - 2.0, hit.h - 2.0, (r - 1.0).max(0.0), rgba(0x12182C, 0.52));
-    }
-    /// Gem orb: HTML `.ab` material, `radial-gradient(circle at 35% 30%, rgba(255,244,210,.28), rgba(30,36,60,.55))`,
-    /// tinted by the element color; active/hold turns to the warm gold gradient.
-    /// The drawn circle matches the hit radius exactly, so buttons never overlap each other.
-    pub fn gem_orb(&mut self, hit: &Hit, s: f32, col: [f32; 3], active: bool, glow: f32) {
-        let cx = hit.cx();
-        let cy = hit.cy();
-        let r = hit.r();
-        if glow > 0.0 {
-            self.circle(cx, cy, r + 5.0 * s, [col[0], col[1], col[2], 0.12 * glow], 26);
-            self.circle(cx, cy, r + 2.5 * s, [col[0], col[1], col[2], 0.20 * glow], 26);
-        }
-        // Drop shadow `0 5px 16px rgba(0,0,0,.35)`.
-        self.circle(cx, cy + 4.0 * s, r + 1.5 * s, rgba(0x000000, 0.18), 30);
-        // 1px border.
-        self.circle(cx, cy, r + 1.0 * s, rgba(0xFFECBE, 0.26), 30);
-        if active {
-            self.circle_radial(cx, cy, r, rgba(0xFFECAA, 0.94), [0.863, 0.588, 0.157, 0.86], 30);
-        } else {
-            let inner = [0.15 + col[0] * 0.35, 0.17 + col[1] * 0.35, 0.28 + col[2] * 0.35, 0.80];
-            let outer = [0.06 + col[0] * 0.42, 0.08 + col[1] * 0.42, 0.15 + col[2] * 0.42, 0.92];
-            self.circle_radial(cx, cy, r, inner, outer, 30);
-            // Specular highlight of the radial gradient (light from 35% 30%).
-            self.circle_radial(cx, cy, r * 0.62, [1.0, 0.96, 0.82, 0.26], [1.0, 0.96, 0.82, 0.0], 22);
-        }
-    }
-    /// Rounded pill button with the HTML `.pill` glass material (radius 14).
-    pub fn pill(&mut self, hit: &Hit, active: bool) {
-        let r = 14.0f32.min(hit.h * 0.5);
-        self.glass_button(hit, r, active);
-    }
+
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, col: [f32; 4]) {
         let dx = x1 - x0;
         let dy = y1 - y0;
@@ -661,6 +663,10 @@ impl UiBatch {
     pub fn text_centered_shadow(&mut self, cx: f32, y: f32, size: f32, col: [f32; 4], text: &str, bold: bool) {
         let w = text_width_ui(text, size);
         self.text_shadow(cx - w * 0.5, y, size, col, text, bold);
+    }
+    pub fn text_centered_bold(&mut self, cx: f32, y: f32, size: f32, col: [f32; 4], text: &str) {
+        let w = text_width_ui(text, size);
+        self.text_bold(cx - w * 0.5, y, size, col, text);
     }
     /// Word-wrapped text. Returns the y just below the last line.
     pub fn wrapped(&mut self, x: f32, y: f32, size: f32, col: [f32; 4], text: &str, max_w: f32, line_h: f32) -> f32 {

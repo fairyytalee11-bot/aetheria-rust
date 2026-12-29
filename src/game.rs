@@ -272,6 +272,8 @@ pub struct Player {
     pub anim_t: f32,
     pub last_hurt_t: f32,
     pub dead_t: f32,
+    /// Titan Charge rush window: drives the charging pose, ribbon trail and dust.
+    pub rush_t: f32,
 }
 
 impl Default for Player {
@@ -311,6 +313,7 @@ impl Default for Player {
             anim_t: 0.0,
             last_hurt_t: -100.0,
             dead_t: 0.0,
+            rush_t: 0.0,
         }
     }
 }
@@ -347,8 +350,9 @@ pub struct Enemy {
     pub wander_move: bool,
 }
 
-/// World-space magic visual (HTML MAGIC.fx): 0 = aura burst, 1 = Doom black hole,
-/// 2 = elemental blast pillar, 3 = sky lightning bolt.
+/// World-space magic visual: 0 = aura burst, 1 = Doom black hole, 2 = elemental blast pillar,
+/// 3 = sky lightning bolt, 4 = stone spikes, 5 = ice crystals, 6 = cyclone funnel,
+/// 7 = ring of flame pillars, 8 = ground shock cracks, 9 = sky rift portal.
 #[derive(Clone, Debug)]
 pub struct MagicFx {
     pub kind: u8,
@@ -382,6 +386,9 @@ pub struct Boom {
     pub slow: f32,
     pub color: [f32; 4],
     pub big: f32,
+    /// Cast visual style: 0 rock, 1 fireball, 2 ice orb, 3 thunder ball, 4 golden fist,
+    /// 5 instant burst (no falling body), 6 ground fissure.
+    pub style: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -723,6 +730,7 @@ impl Game {
                 TrailFx::new([0.62, 0.85, 1.0, 0.85], 0.58, 24),
                 TrailFx::new([0.62, 0.85, 1.0, 0.72], 0.55, 26),
                 TrailFx::new([1.0, 0.88, 0.62, 0.72], 0.55, 26),
+                TrailFx::new([1.0, 0.74, 0.28, 0.95], 1.25, 22),
             ],
             ambient_fx_t: 0.0,
             floaters: Vec::new(),
@@ -832,6 +840,7 @@ impl Game {
         self.joy = V2::default();
         self.attack_hold = false;
         self.charge = None;
+        self.player.attack = None;
         self.booms.clear();
         self.magic_fx.clear();
         self.mini_timer = 0.0;
@@ -1089,7 +1098,9 @@ impl Game {
         self.flash_dur = self.flash_t;
         // Ring + burst particles.
         self.ring(pos, 0.3, 1.0 + inten * 0.4, dur * 3.0 + 0.12, [col[0], col[1], col[2], 0.7]);
+        self.ring(pos, 0.12, 0.45 + inten * 0.2, dur * 2.0 + 0.08, [1.0, 0.98, 0.86, 0.6]);
         self.burst(pos, (8.0 + inten * 4.0) as usize, col, 6.0, 0.3, 0.22, 8.0, 1.5);
+        self.burst(pos, (6.0 + inten * 3.0) as usize, [1.0, 0.98, 0.86, 0.85], 7.5, 0.35, 0.26, 9.0, 1.8);
     }
 
     // -----------------------------------------------------------------------
@@ -1249,6 +1260,7 @@ impl Game {
                             }
                             Btn::ElemAt(i) => {
                                 self.charge = None;
+                                self.player.attack = None;
                                 let i = (i as usize) % ELEMENTS.len();
                                 if self.player.el != i {
                                     self.player.el = i;
@@ -1358,6 +1370,7 @@ impl Game {
         self.joy = V2::default();
         self.attack_hold = false;
         self.charge = None;
+        self.player.attack = None;
     }
 
     /// Returns true when the app should close (back pressed on the title screen).
@@ -2070,6 +2083,8 @@ impl Game {
         }
         if e.skills[si].charge {
             self.charge = Some((el, si, 0.0));
+            // Hold-to-charge casting pose (HTML attack kind 8).
+            self.player.attack = Some(Attack { kind: 8, t: 0.0, dur: 1e9, hit_t: 1e9, hit_done: false });
             let c = e.color;
             self.burst(self.player.pos + V3::new(0.0, 0.3, 0.0), 6, [c[0], c[1], c[2], 0.7], 2.5, 0.45, 0.2, -1.0, 0.6);
         } else {
@@ -2079,6 +2094,7 @@ impl Game {
 
     fn release_charge(&mut self) {
         let Some((el, si, t)) = self.charge.take() else { return };
+        self.player.attack = None;
         if self.dialogue_open || self.player.dead_t > 0.0 {
             return;
         }
@@ -2099,6 +2115,8 @@ impl Game {
         self.player.sk_cd_max[slot] = s.cd;
         self.player.skill_cd = s.cd;
         self.player.skill_cd_max = s.cd;
+        // Release thrust pose: both arms snap forward as the charged skill fires.
+        self.player.attack = Some(Attack { kind: 11, t: 0.0, dur: 0.38, hit_t: 1e9, hit_done: true });
         self.fire_skill(el, si, lvl);
     }
 
@@ -2120,19 +2138,20 @@ impl Game {
         self.player.sk_cd_max[slot] = s.cd;
         self.player.skill_cd = s.cd;
         self.player.skill_cd_max = s.cd;
+        // Instant cast pose: arms thrust out, the body snaps forward and recovers.
+        self.player.attack = Some(Attack { kind: 11, t: 0.0, dur: 0.42, hit_t: 1e9, hit_done: true });
         self.fire_skill(el, si, 0);
     }
 
-    fn queue_boom(&mut self, center: V2, delay: f32, radius: f32, dmg: f32, knock: f32, slow: f32, color: [f32; 4], big: f32) {
+    fn queue_boom(&mut self, center: V2, delay: f32, radius: f32, dmg: f32, knock: f32, slow: f32, color: [f32; 4], big: f32, style: u8) {
         let gy = world::floor_at(center.x, center.y);
-        self.booms.push(Boom { pos: V3::new(center.x, gy + 0.18, center.y), t: delay, radius, dmg, knock, slow, color, big });
+        self.booms.push(Boom { pos: V3::new(center.x, gy + 0.18, center.y), t: delay, radius, dmg, knock, slow, color, big, style });
     }
 
     fn fire_skill(&mut self, el: usize, si: usize, lvl: i32) {
         let e = ELEMENTS[el];
         let s = e.skills[si];
         let col = [e.color[0], e.color[1], e.color[2], 1.0];
-        self.player.attack = None;
         let pp = self.player.pos;
         if self.sound_on {
             crate::audio::play(crate::audio::Sound::skill(s.id));
@@ -2201,7 +2220,7 @@ impl Game {
                     if m.hp <= 0.0 { m.alive = false; }
                 }
             }
-            self.queue_boom(c, 0.0, s.radius + lv * 1.0, s.dmg * cs * 0.6, s.knock * 0.5, 0.0, col, 2.0 + lv * 0.5);
+            self.queue_boom(c, 0.0, s.radius + lv * 1.0, s.dmg * cs * 0.6, s.knock * 0.5, 0.0, col, 2.0 + lv * 0.5, 5);
             self.ring(V3::new(c.x, gy + 0.2, c.y), 0.4, s.radius + lv * 2.0, 0.6, col);
             self.flash(e.color, 0.25, 0.4);
             self.shake = self.shake.max(0.6 + lv * 0.15);
@@ -2213,56 +2232,122 @@ impl Game {
             (0, 0) => {
                 // Inferno Meteor: charged fireball lands ahead and blasts a crater.
                 let c = ahead(6.0 + 4.0 * lv);
-                self.queue_boom(c, 0.10, s.radius + lv * 1.3, s.dmg * cs, s.knock, 0.0, col, 1.0 + lv * 0.35);
+                self.queue_boom(c, 0.10, s.radius + lv * 1.3, s.dmg * cs, s.knock, 0.0, col, 1.0 + lv * 0.35, 1);
                 self.ring(V3::new(c.x, world::floor_at(c.x, c.y) + 0.2, c.y), 0.3, s.radius + lv * 1.4, 0.45, col);
             }
             (1, 0) => {
                 // Titan Boulder: charged boulder hurled ahead.
                 let c = ahead(5.0 + 3.5 * lv);
-                self.queue_boom(c, 0.14, s.radius + lv * 1.1, s.dmg * cs, s.knock, 0.0, col, 1.1 + lv * 0.35);
+                self.queue_boom(c, 0.14, s.radius + lv * 1.1, s.dmg * cs, s.knock, 0.0, col, 1.1 + lv * 0.35, 0);
             }
             (2, 0) => {
                 // Glacier Orb: charged ice orb that slows.
                 let c = ahead(4.0 + 3.0 * lv);
-                self.queue_boom(c, 0.10, s.radius + lv * 1.2, s.dmg * cs, s.knock, s.slow + lv, col, 0.9 + lv * 0.3);
+                self.queue_boom(c, 0.10, s.radius + lv * 1.2, s.dmg * cs, s.knock, s.slow + lv, col, 0.9 + lv * 0.3, 2);
             }
             (3, 0) => {
                 // Thunder Sphere: charged lightning ball at the nearest foe.
                 let c = target.unwrap_or_else(|| ahead(9.0));
-                self.queue_boom(c, 0.12, s.radius + lv * 1.0, s.dmg * cs, s.knock, 0.0, col, 1.0 + lv * 0.3);
-                self.lightning(c, 14);
+                self.queue_boom(c, 0.12, s.radius + lv * 1.0, s.dmg * cs, s.knock, 0.0, col, 1.0 + lv * 0.3, 3);
             }
-            (0, 1) => self.queue_boom(V2::new(pp.x, pp.z), 0.0, s.radius, s.dmg, s.knock, 0.0, col, 1.2),
+            (0, 1) => {
+                // Flame Nova: a ring of fire pillars bursts out around the caster.
+                self.queue_boom(V2::new(pp.x, pp.z), 0.0, s.radius, s.dmg, s.knock, 0.0, col, 1.2, 5);
+                let gy = world::floor_at(pp.x, pp.z);
+                self.magic_fx.push(MagicFx {
+                    kind: 7,
+                    pos: V3::new(pp.x, gy + 0.06, pp.z),
+                    t: 0.0,
+                    life: 0.80,
+                    color: [1.0, 0.52, 0.18, 1.0],
+                    m: s.radius,
+                });
+                self.burst(V3::new(pp.x, gy + 0.8, pp.z), 26, [1.0, 0.62, 0.22, 0.9], 7.0, 0.7, 0.3, -1.5, 2.5);
+            }
             (1, 1) => {
+                // Stone Spikes: stone spikes erupt ahead of the caster.
                 let c = ahead(3.2);
-                self.queue_boom(c, 0.06, s.radius, s.dmg, s.knock, 0.0, col, 1.2);
+                self.queue_boom(c, 0.06, s.radius, s.dmg, s.knock, 0.0, col, 1.2, 5);
+                let gy = world::floor_at(c.x, c.y);
+                self.magic_fx.push(MagicFx {
+                    kind: 4,
+                    pos: V3::new(c.x, gy + 0.06, c.y),
+                    t: 0.0,
+                    life: 1.00,
+                    color: [0.85, 0.68, 0.42, 1.0],
+                    m: s.radius,
+                });
+                self.burst(V3::new(c.x, gy + 0.4, c.y), 18, [0.72, 0.56, 0.36, 0.85], 5.0, 0.6, 0.28, 9.0, 2.2);
             }
-            (2, 1) => self.queue_boom(V2::new(pp.x, pp.z), 0.0, s.radius, s.dmg, s.knock, s.slow, col, 1.2),
+            (2, 1) => {
+                // Frost Nova: ice crystals burst up in a freezing ring.
+                let c = V2::new(pp.x, pp.z);
+                self.queue_boom(c, 0.0, s.radius, s.dmg, s.knock, s.slow, col, 1.2, 5);
+                let gy = world::floor_at(pp.x, pp.z);
+                self.magic_fx.push(MagicFx {
+                    kind: 5,
+                    pos: V3::new(pp.x, gy + 0.06, pp.z),
+                    t: 0.0,
+                    life: 0.95,
+                    color: [0.70, 0.92, 1.0, 1.0],
+                    m: s.radius,
+                });
+                self.burst(V3::new(pp.x, gy + 0.6, pp.z), 22, [0.78, 0.94, 1.0, 0.85], 6.0, 0.7, 0.26, 3.0, 1.8);
+            }
             (3, 1) => {
+                // Cyclone: a whirling funnel tears at the target.
                 let c = target.unwrap_or_else(|| ahead(9.0));
-                self.queue_boom(c, 0.08, s.radius, s.dmg, s.knock, 0.0, col, 1.3);
+                self.queue_boom(c, 0.08, s.radius, s.dmg, s.knock, 0.0, col, 1.3, 5);
+                let gy = world::floor_at(c.x, c.y);
+                self.magic_fx.push(MagicFx {
+                    kind: 6,
+                    pos: V3::new(c.x, gy + 0.05, c.y),
+                    t: 0.0,
+                    life: 1.25,
+                    color: [0.74, 0.62, 1.0, 1.0],
+                    m: s.radius,
+                });
+                self.burst(V3::new(c.x, gy + 0.8, c.y), 16, [0.82, 0.74, 1.0, 0.8], 5.0, 0.8, 0.24, -3.0, 1.0);
             }
-            (4, 0) => self.queue_boom(V2::new(pp.x + fx * 0.8, pp.z + fz * 0.8), 0.0, s.radius, s.dmg, s.knock, 0.0, col, 1.5),
+            (4, 0) => {
+                // Power Slam: both hands crash down, radial ground cracks spread out.
+                let c = V2::new(pp.x + fx * 0.8, pp.z + fz * 0.8);
+                self.queue_boom(c, 0.0, s.radius, s.dmg, s.knock, 0.0, col, 1.5, 5);
+                let gy = world::floor_at(pp.x, pp.z);
+                self.magic_fx.push(MagicFx {
+                    kind: 8,
+                    pos: V3::new(pp.x, gy + 0.06, pp.z),
+                    t: 0.0,
+                    life: 0.80,
+                    color: [1.0, 0.78, 0.36, 1.0],
+                    m: s.radius,
+                });
+                self.player.attack = Some(Attack { kind: 11, t: 0.0, dur: 0.46, hit_t: 1e9, hit_done: true });
+                self.impact_frame(V3::new(pp.x, gy + 0.6, pp.z), 1.6, col);
+            }
             (4, 1) => {
                 // Titan Charge: rush ahead and trample foes along the path.
                 let c = [0.80, 0.62, 0.38, 1.0];
+                self.player.attack = None;
+                self.player.rush_t = 0.60;
                 self.player.vel.x = fx * 30.0;
                 self.player.vel.z = fz * 30.0;
                 self.player.invuln = self.player.invuln.max(0.6);
+                self.ring(V3::new(pp.x, world::floor_at(pp.x, pp.z) + 0.15, pp.z), 0.4, 2.6, 0.4, [1.0, 0.78, 0.36, 0.9]);
                 for k in 0..3 {
                     let off = 3.0 + k as f32 * 3.5;
-                    self.queue_boom(V2::new(pp.x + fx * off, pp.z + fz * off), k as f32 * 0.07, s.radius, s.dmg, s.knock, 0.0, c, 1.0);
+                    self.queue_boom(V2::new(pp.x + fx * off, pp.z + fz * off), k as f32 * 0.07, s.radius, s.dmg, s.knock, 0.0, c, 1.0, 5);
                 }
                 self.shake = self.shake.max(0.4);
             }
             (4, 2) => {
-                // Skyfall Fist: leap and crash down ahead.
+                // Skyfall Fist: leap and crash down ahead with a golden fist.
                 if !self.player.fly {
                     self.player.vel.y = 13.0;
                     self.player.on_ground = false;
                 }
                 let c = ahead(3.5);
-                self.queue_boom(c, 0.42, s.radius, s.dmg, s.knock, 0.0, col, 2.0);
+                self.queue_boom(c, 0.42, s.radius, s.dmg, s.knock, 0.0, [1.0, 0.80, 0.40, 1.0], 2.0, 4);
             }
             _ => {}
         }
@@ -2284,6 +2369,14 @@ impl Game {
         let aim = self.nearest_xz(V2::new(pp.x, pp.z), 24.0).unwrap_or_else(|| V2::new(pp.x + fx * 14.0, pp.z + fz * 14.0));
         let base_col = if el == 4 { [0.80, 0.62, 0.38, 1.0] } else { [e.color[0], e.color[1], e.color[2], 1.0] };
         let lv = lvl.max(1) as f32;
+        // Every super has its own cast body style.
+        let style = match el {
+            0 => 1,
+            1 => 6,
+            2 => 2,
+            3 => 3,
+            _ => 4,
+        };
         for i in 0..7 {
             let a = i as f32 / 6.0 * std::f32::consts::TAU;
             let xz = if el == 1 {
@@ -2294,7 +2387,46 @@ impl Game {
                 V2::new(aim.x + (self.rng.f() - 0.5) * 24.0, aim.y + (self.rng.f() - 0.5) * 24.0)
             };
             let slow = if el == 2 { 6.0 } else { 0.0 };
-            self.queue_boom(xz, 0.35 + i as f32 * 0.16, s.radius + lv * 0.8, s.dmg + lvl as f32 * 12.0, s.knock, slow, base_col, 2.0);
+            self.queue_boom(xz, 0.35 + i as f32 * 0.16, s.radius + lv * 0.8, s.dmg + lvl as f32 * 12.0, s.knock, slow, base_col, 2.0, style);
+        }
+        // Super-only set pieces: sky rifts for fire and storm, a giant crystal
+        // field for frost and radial ground cracks for strength.
+        match el {
+            0 | 3 => {
+                let gy = world::floor_at(aim.x, aim.y);
+                self.magic_fx.push(MagicFx {
+                    kind: 9,
+                    pos: V3::new(aim.x, gy, aim.y),
+                    t: 0.0,
+                    life: 2.90,
+                    color: [e.color[0], e.color[1], e.color[2], 1.0],
+                    m: if el == 0 { 3.4 } else { 3.8 },
+                });
+            }
+            2 => {
+                let gy = world::floor_at(pp.x, pp.z);
+                self.magic_fx.push(MagicFx {
+                    kind: 5,
+                    pos: V3::new(pp.x, gy + 0.06, pp.z),
+                    t: 0.0,
+                    life: 1.50,
+                    color: [0.70, 0.92, 1.0, 1.0],
+                    m: 9.0,
+                });
+                self.burst(V3::new(pp.x, gy + 0.7, pp.z), 40, [0.78, 0.94, 1.0, 0.85], 9.0, 1.0, 0.28, 2.0, 2.0);
+            }
+            _ => {
+                let gy = world::floor_at(pp.x, pp.z);
+                self.magic_fx.push(MagicFx {
+                    kind: 8,
+                    pos: V3::new(pp.x, gy + 0.06, pp.z),
+                    t: 0.0,
+                    life: 1.00,
+                    color: [1.0, 0.78, 0.36, 1.0],
+                    m: 14.0,
+                });
+                self.player.attack = Some(Attack { kind: 10, t: 0.0, dur: 1.5, hit_t: 1e9, hit_done: true });
+            }
         }
     }
 
@@ -2424,6 +2556,62 @@ impl Game {
         self.ring(b.pos + V3::new(0.0, 0.10, 0.0), 0.2, b.radius * 0.72, 0.30 + b.big * 0.06, [1.0, 0.99, 0.82, 0.8]);
         let count = ((18.0 + b.radius * 5.0) * (0.7 + b.big * 0.35)) as usize;
         self.burst(b.pos + V3::new(0.0, 0.5, 0.0), count, [c[0], c[1], c[2], 0.9], 5.0 + b.radius * 0.6, 0.85, 0.3 + b.radius * 0.02, 7.0, 2.0);
+        // Style-specific cast aftermath so every skill reads differently on impact.
+        match b.style {
+            1 => {
+                // Fireball: white-hot sparks and rising flame pillars on big blasts.
+                self.burst(b.pos + V3::new(0.0, 0.8, 0.0), 14, [1.0, 0.86, 0.44, 0.95], 8.0, 0.8, 0.3, -2.5, 3.5);
+                if b.big >= 1.2 {
+                    self.magic_fx.push(MagicFx {
+                        kind: 7,
+                        pos: V3::new(b.pos.x, b.pos.y - 0.12, b.pos.z),
+                        t: 0.0,
+                        life: 0.72,
+                        color: [1.0, 0.52, 0.18, 1.0],
+                        m: b.radius * 0.9,
+                    });
+                }
+            }
+            2 => {
+                // Ice orb: a ring of ice crystals rises from the blast.
+                self.magic_fx.push(MagicFx {
+                    kind: 5,
+                    pos: V3::new(b.pos.x, b.pos.y - 0.12, b.pos.z),
+                    t: 0.0,
+                    life: 0.92,
+                    color: [0.72, 0.93, 1.0, 1.0],
+                    m: b.radius * 0.9,
+                });
+            }
+            3 => {
+                // Thunder sphere: a sky bolt strikes with the blast.
+                self.lightning(V2::new(b.pos.x, b.pos.z), (10.0 + b.big * 4.0) as usize);
+            }
+            4 => {
+                // Golden fist: radial ground cracks and a heavier camera shake.
+                self.magic_fx.push(MagicFx {
+                    kind: 8,
+                    pos: V3::new(b.pos.x, b.pos.y - 0.12, b.pos.z),
+                    t: 0.0,
+                    life: 0.88,
+                    color: [1.0, 0.80, 0.38, 1.0],
+                    m: b.radius * 1.05,
+                });
+                self.shake = self.shake.max(0.55 + b.big * 0.22);
+            }
+            6 => {
+                // Fissure: a jagged ground crack spreads across the blast.
+                self.magic_fx.push(MagicFx {
+                    kind: 8,
+                    pos: V3::new(b.pos.x, b.pos.y - 0.12, b.pos.z),
+                    t: 0.0,
+                    life: 0.78,
+                    color: [c[0], c[1], c[2], 1.0],
+                    m: b.radius * 0.95,
+                });
+            }
+            _ => {}
+        }
         self.shake = self.shake.max(0.25 + b.big * 0.18);
     }
 
@@ -2730,6 +2918,30 @@ impl Game {
         if self.charge.map(|c| c.2 >= 1.15).unwrap_or(false) {
             self.release_charge();
         }
+        // Charge feeding: elemental motes spiral into the caster while a skill charges.
+        if let Some((el, _, ct)) = self.charge {
+            let tick0 = ((ct - dt).max(0.0) * 14.0).floor();
+            let tick1 = (ct * 14.0).floor();
+            if tick1 > tick0 && self.particles.len() < self.particle_cap() {
+                let ec = ELEMENTS[el].color;
+                let p = self.player.pos;
+                let gy = world::floor_at(p.x, p.z);
+                let a = self.time * 5.2 + tick1 * 1.9;
+                let rad = 2.2 - 0.6 * (ct / 1.15);
+                let pos = V3::new(p.x + a.cos() * rad, gy + 0.35 + 0.18 * (tick1 % 3.0) as f32, p.z + a.sin() * rad);
+                self.particles.push(Particle {
+                    pos,
+                    vel: V3::new(-(pos.x - p.x) * 2.4, 1.6, -(pos.z - p.z) * 2.4),
+                    life: 0.5,
+                    max_life: 0.5,
+                    size: 0.26,
+                    color: [ec[0], ec[1], ec[2], 0.9],
+                    gravity: -1.0,
+                    drag: 0.6,
+                });
+            }
+        }
+        self.player.rush_t = (self.player.rush_t - dt).max(0.0);
         let (w, h) = (self.w, self.h);
         let _ = (w, h);
         let p = &mut self.player;
@@ -3518,11 +3730,12 @@ impl Game {
         let fly = self.player.fly;
         let sprint = self.player.sprint;
         let dodge = self.player.dodge_t > 0.0;
+        let rush = self.player.rush_t > 0.0;
         let attack = self.player.attack.as_ref().map(|a| (a.t / a.dur.max(0.01)).clamp(0.0, 1.0));
         let f = V3::new(yaw.sin(), 0.0, yaw.cos());
         let r = V3::new(yaw.cos(), 0.0, -yaw.sin());
         let speed = (vel.x * vel.x + vel.y * vel.y + vel.z * vel.z).sqrt();
-        let mut pushed = [false; 4];
+        let mut pushed = [false; 5];
         if playing {
             if let Some(at) = attack {
                 let ang = -1.55 + 3.1 * at;
@@ -3535,6 +3748,10 @@ impl Game {
                 self.trails[1].push(pos + V3::new(0.0, 0.95, 0.0));
                 pushed[1] = true;
             }
+            if rush {
+                self.trails[4].push(pos + V3::new(0.0, 1.0, 0.0) - f * 0.35);
+                pushed[4] = true;
+            }
             if fly && sprint && speed > 18.0 {
                 let base = pos + V3::new(0.0, 1.15, 0.0) - f * 0.2;
                 self.trails[2].push(base - r * 0.55);
@@ -3545,6 +3762,10 @@ impl Game {
             self.ambient_fx_t += dt;
             if self.ambient_fx_t > 0.07 {
                 self.ambient_fx_t = 0.0;
+                if rush {
+                    let pp = pos - f * 0.7 + V3::new(self.rng.range(-0.45, 0.45), 0.15, self.rng.range(-0.45, 0.45));
+                    self.burst(pp, 3, [1.0, 0.80, 0.40, 0.8], 3.0, 0.45, 0.3, -1.0, 1.2);
+                }
                 if on_ground && !fly && sprint && speed > 5.0 {
                     let back = V3::new(vel.x, 0.0, vel.z).norm();
                     let pp = pos - back * 0.35 + r * self.rng.range(-0.25, 0.25) + V3::new(0.0, 0.08, 0.0);
@@ -3564,7 +3785,7 @@ impl Game {
                 }
             }
         }
-        for i in 0..self.trails.len().min(4) {
+        for i in 0..self.trails.len().min(5) {
             if !pushed[i] {
                 self.trails[i].decay(dt);
             }

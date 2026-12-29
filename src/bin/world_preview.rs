@@ -42,54 +42,6 @@ impl Canvas {
             d[k] = (c[k] * a + d[k]).min(1.0);
         }
     }
-    fn fill_tri(&mut self, p: [(f32, f32, f32, [f32; 4]); 3], depth_test: bool) {
-        self.fill_tri_mode(p, depth_test, false);
-    }
-    fn fill_tri_mode(&mut self, p: [(f32, f32, f32, [f32; 4]); 3], depth_test: bool, additive: bool) {
-        let depth_write = depth_test && !additive;
-        let (x0, y0) = (p[0].0, p[0].1);
-        let (x1, y1) = (p[1].0, p[1].1);
-        let (x2, y2) = (p[2].0, p[2].1);
-        let den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
-        if den.abs() < 1e-7 {
-            return;
-        }
-        let minx = x0.min(x1).min(x2).floor().max(0.0) as usize;
-        let maxx = (x0.max(x1).max(x2).ceil() as usize).min(self.w);
-        let miny = y0.min(y1).min(y2).floor().max(0.0) as usize;
-        let maxy = (y0.max(y1).max(y2).ceil() as usize).min(self.h);
-        let eps = -1e-4;
-        for y in miny..maxy {
-            let py = y as f32 + 0.5;
-            for x in minx..maxx {
-                let pxf = x as f32 + 0.5;
-                let w0 = ((y1 - y2) * (pxf - x2) + (x2 - x1) * (py - y2)) / den;
-                let w1 = ((y2 - y0) * (pxf - x2) + (x0 - x2) * (py - y2)) / den;
-                let w2 = 1.0 - w0 - w1;
-                if w0 >= eps && w1 >= eps && w2 >= eps {
-                    let z = p[0].2 * w0 + p[1].2 * w1 + p[2].2 * w2;
-                    let idx = y * self.w + x;
-                    if depth_test && z >= self.zbuf[idx] {
-                        continue;
-                    }
-                    let col = [
-                        p[0].3[0] * w0 + p[1].3[0] * w1 + p[2].3[0] * w2,
-                        p[0].3[1] * w0 + p[1].3[1] * w1 + p[2].3[1] * w2,
-                        p[0].3[2] * w0 + p[1].3[2] * w1 + p[2].3[2] * w2,
-                        p[0].3[3] * w0 + p[1].3[3] * w1 + p[2].3[3] * w2,
-                    ];
-                    if depth_write {
-                        self.zbuf[idx] = z;
-                    }
-                    if additive {
-                        self.blend_add(x, y, col);
-                    } else {
-                        self.blend(x, y, col);
-                    }
-                }
-            }
-        }
-    }
     /// Per-pixel shaded triangle: interpolates the world attributes and calls `f` for every pixel
     /// (mirrors the fragment shader, so procedural textures and the water/waterfall/portal branches
     /// look like the GPU pass instead of being linearly interpolated across vertices).
@@ -153,10 +105,53 @@ impl Canvas {
     }
     fn draw_ui(&mut self, verts: &[ui::UiVertex]) {
         for t in verts.chunks_exact(3) {
-            self.fill_tri(
-                [(t[0].x, t[0].y, 0.0, t[0].color), (t[1].x, t[1].y, 0.0, t[1].color), (t[2].x, t[2].y, 0.0, t[2].color)],
-                false,
-            );
+            self.fill_tri_tex([
+                (t[0].x, t[0].y, t[0].u, t[0].v, t[0].color),
+                (t[1].x, t[1].y, t[1].u, t[1].v, t[1].color),
+                (t[2].x, t[2].y, t[2].u, t[2].v, t[2].color),
+            ]);
+        }
+    }
+    /// Textured UI triangle: multiplies the interpolated tint by the atlas sample.
+    fn fill_tri_tex(&mut self, p: [(f32, f32, f32, f32, [f32; 4]); 3]) {
+        let (x0, y0) = (p[0].0, p[0].1);
+        let (x1, y1) = (p[1].0, p[1].1);
+        let (x2, y2) = (p[2].0, p[2].1);
+        let den = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+        if den.abs() < 1e-7 {
+            return;
+        }
+        let flat = p[0].2 == p[1].2 && p[1].2 == p[2].2 && p[0].3 == p[1].3 && p[1].3 == p[2].3;
+        let minx = x0.min(x1).min(x2).floor().max(0.0) as usize;
+        let maxx = (x0.max(x1).max(x2).ceil() as usize).min(self.w);
+        let miny = y0.min(y1).min(y2).floor().max(0.0) as usize;
+        let maxy = (y0.max(y1).max(y2).ceil() as usize).min(self.h);
+        let eps = -1e-4;
+        for y in miny..maxy {
+            let py = y as f32 + 0.5;
+            for x in minx..maxx {
+                let pxf = x as f32 + 0.5;
+                let w0 = ((y1 - y2) * (pxf - x2) + (x2 - x1) * (py - y2)) / den;
+                let w1 = ((y2 - y0) * (pxf - x2) + (x0 - x2) * (py - y2)) / den;
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= eps && w1 >= eps && w2 >= eps {
+                    let mut col = [
+                        p[0].4[0] * w0 + p[1].4[0] * w1 + p[2].4[0] * w2,
+                        p[0].4[1] * w0 + p[1].4[1] * w1 + p[2].4[1] * w2,
+                        p[0].4[2] * w0 + p[1].4[2] * w1 + p[2].4[2] * w2,
+                        p[0].4[3] * w0 + p[1].4[3] * w1 + p[2].4[3] * w2,
+                    ];
+                    if !flat {
+                        let u = p[0].2 * w0 + p[1].2 * w1 + p[2].2 * w2;
+                        let v = p[0].3 * w0 + p[1].3 * w1 + p[2].3 * w2;
+                        let tex = aetheria::assets::sample(u, v);
+                        for k in 0..4 {
+                            col[k] *= tex[k];
+                        }
+                    }
+                    self.blend(x, y, col);
+                }
+            }
         }
     }
     fn write_ppm(&self, path: &str) {
@@ -281,7 +276,7 @@ fn tex_leaf(u: f32, v: f32) -> [f32; 3] {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mode0 = args.get(1).cloned().unwrap_or_default();
-    let showcase = mode0.starts_with("models") || mode0.starts_with("mobs");
+    let showcase = mode0.starts_with("models") || mode0.starts_with("mobs") || mode0.starts_with("casts") || mode0.starts_with("poses");
     let out_owned = if showcase { args.get(2).cloned().unwrap_or_else(|| "dist/showcase.ppm".to_string()) } else { args.get(1).cloned().unwrap_or_else(|| "dist/world.ppm".to_string()) };
     let out = out_owned.as_str();
     let tod: f32 = if showcase { args.get(3).and_then(|s| s.parse().ok()).unwrap_or(0.42) } else { args.get(2).and_then(|s| s.parse().ok()).unwrap_or(0.72) };
@@ -308,22 +303,60 @@ fn main() {
         g.cam_yaw = yaw;
         g.cam_pitch = pitch;
         g.update(0.016);
-        // "terra" mode: craters, surface marks, a charge sigil, a pending blast and magic fx.
+        // "terra" mode: craters, a charge sigil, pending casts and every magic fx kind,
+        // laid out in a fan in front of the camera.
         if mode0 == "terra" {
-            let f = aetheria::world::floor_at(px + 4.0, pz - 3.0);
-            aetheria::world::add_deform(px + 4.0, pz - 3.0, 4.0, -2.4, "fire");
-            aetheria::world::add_deform(px - 4.5, pz + 3.2, 3.4, -1.8, "frost");
-            aetheria::world::add_deform(px + 8.0, pz + 2.0, 3.0, 1.6, "earth");
-            let f2 = aetheria::world::floor_at(px - 4.5, pz + 3.2);
-            g.magic_fx.push(MagicFx { kind: 0, pos: V3::new(px + 4.0, f + 0.1, pz - 3.0), t: 0.25, life: 0.6, color: [1.0, 0.45, 0.2, 1.0], m: 0.8 });
-            g.magic_fx.push(MagicFx { kind: 1, pos: V3::new(px - 4.5, f2 + 0.05, pz + 3.2), t: 0.3, life: 1.6, color: [0.35, 0.18, 0.62, 1.0], m: 1.8 });
-            let f3 = aetheria::world::floor_at(px + 3.2, pz + 1.2);
-            g.magic_fx.push(MagicFx { kind: 2, pos: V3::new(px + 3.2, f3 + 0.06, pz + 1.2), t: 0.14, life: 0.74, color: [0.45, 0.70, 1.0, 1.0], m: 3.0 });
-            let f4 = aetheria::world::floor_at(px + 7.0, pz - 1.0);
-            g.magic_fx.push(MagicFx { kind: 3, pos: V3::new(px + 7.0, f4 + 0.18, pz - 1.0), t: 0.04, life: 0.50, color: [0.78, 0.66, 1.0, 1.0], m: 12.0 });
-            let fb = aetheria::world::floor_at(px + 1.0, pz + 6.0);
-            g.booms.push(Boom { pos: V3::new(px + 1.0, fb, pz + 6.0), t: 0.6, radius: 4.0, dmg: 0.0, knock: 0.0, slow: 0.0, color: [1.0, 0.45, 0.2, 1.0], big: 1.0 });
+            let fw = (yaw.sin(), yaw.cos());
+            let rt = (yaw.cos(), -yaw.sin());
+            // Push the whole fan forward and wider so the third-person camera is not inside it.
+            let at = |d: f32, s: f32| {
+                let d = 5.0 + d * 1.25;
+                let s = s * 1.4;
+                (px + fw.0 * d + rt.0 * s, pz + fw.1 * d + rt.1 * s)
+            };
+            let gy = |d: f32, s: f32| {
+                let (x, z) = at(d, s);
+                aetheria::world::floor_at(x, z)
+            };
+            let (c1x, c1z) = at(5.5, -2.5);
+            aetheria::world::add_deform(c1x, c1z, 4.0, -2.4, "fire");
+            let (c2x, c2z) = at(6.0, 6.0);
+            aetheria::world::add_deform(c2x, c2z, 3.4, -1.8, "frost");
+            let (c3x, c3z) = at(9.5, 9.5);
+            aetheria::world::add_deform(c3x, c3z, 3.0, 1.6, "earth");
+            // Classic magic fx.
+            let (p0x, p0z) = at(6.5, -7.0);
+            g.magic_fx.push(MagicFx { kind: 0, pos: V3::new(p0x, gy(6.5, -7.0) + 0.1, p0z), t: 0.25, life: 0.6, color: [1.0, 0.45, 0.2, 1.0], m: 0.8 });
+            let (p1x, p1z) = at(10.5, 13.0);
+            g.magic_fx.push(MagicFx { kind: 1, pos: V3::new(p1x, gy(10.5, 13.0) + 0.05, p1z), t: 0.3, life: 1.6, color: [0.35, 0.18, 0.62, 1.0], m: 1.8 });
+            let (p2x, p2z) = at(10.5, 2.0);
+            g.magic_fx.push(MagicFx { kind: 2, pos: V3::new(p2x, gy(10.5, 2.0) + 0.06, p2z), t: 0.14, life: 0.74, color: [0.45, 0.70, 1.0, 1.0], m: 3.0 });
+            let (p3x, p3z) = at(15.0, -13.0);
+            g.magic_fx.push(MagicFx { kind: 3, pos: V3::new(p3x, gy(15.0, -13.0) + 0.18, p3z), t: 0.04, life: 0.50, color: [0.78, 0.66, 1.0, 1.0], m: 12.0 });
+            // New skill cast visuals.
+            let (s1x, s1z) = at(8.5, -4.5);
+            g.magic_fx.push(MagicFx { kind: 4, pos: V3::new(s1x, gy(8.5, -4.5) + 0.06, s1z), t: 0.30, life: 1.0, color: [0.85, 0.68, 0.42, 1.0], m: 5.0 });
+            let (s2x, s2z) = at(8.5, 5.0);
+            g.magic_fx.push(MagicFx { kind: 5, pos: V3::new(s2x, gy(8.5, 5.0) + 0.06, s2z), t: 0.30, life: 0.95, color: [0.70, 0.92, 1.0, 1.0], m: 5.2 });
+            let (s3x, s3z) = at(17.0, 8.5);
+            g.magic_fx.push(MagicFx { kind: 6, pos: V3::new(s3x, gy(17.0, 8.5) + 0.05, s3z), t: 0.42, life: 1.25, color: [0.74, 0.62, 1.0, 1.0], m: 5.0 });
+            let (s4x, s4z) = at(16.5, -9.5);
+            g.magic_fx.push(MagicFx { kind: 7, pos: V3::new(s4x, gy(16.5, -9.5) + 0.06, s4z), t: 0.20, life: 0.80, color: [1.0, 0.52, 0.18, 1.0], m: 5.0 });
+            let (s5x, s5z) = at(13.5, -2.0);
+            g.magic_fx.push(MagicFx { kind: 8, pos: V3::new(s5x, gy(13.5, -2.0) + 0.06, s5z), t: 0.20, life: 0.80, color: [1.0, 0.78, 0.36, 1.0], m: 5.5 });
+            let (s6x, s6z) = at(18.0, 1.0);
+            g.magic_fx.push(MagicFx { kind: 9, pos: V3::new(s6x, gy(18.0, 1.0), s6z), t: 0.9, life: 2.9, color: [1.0, 0.42, 0.16, 1.0], m: 3.0 });
+            // Pending casts with falling bodies.
+            let (b0x, b0z) = at(9.5, 1.2);
+            g.booms.push(Boom { pos: V3::new(b0x, gy(9.5, 1.2) + 0.18, b0z), t: 0.6, radius: 4.0, dmg: 0.0, knock: 0.0, slow: 0.0, color: [1.0, 0.45, 0.2, 1.0], big: 1.0, style: 1 });
+            let (b1x, b1z) = at(13.0, 11.5);
+            g.booms.push(Boom { pos: V3::new(b1x, gy(13.0, 11.5) + 0.18, b1z), t: 0.55, radius: 4.5, dmg: 0.0, knock: 0.0, slow: 0.0, color: [0.80, 0.62, 0.38, 1.0], big: 1.6, style: 4 });
+            let (b2x, b2z) = at(19.0, -4.5);
+            g.booms.push(Boom { pos: V3::new(b2x, gy(19.0, -4.5) + 0.18, b2z), t: 0.75, radius: 3.2, dmg: 0.0, knock: 0.0, slow: 0.0, color: [0.45, 0.82, 1.0, 1.0], big: 1.2, style: 2 });
+            let (b3x, b3z) = at(20.0, 5.0);
+            g.booms.push(Boom { pos: V3::new(b3x, gy(20.0, 5.0) + 0.18, b3z), t: 0.95, radius: 3.6, dmg: 0.0, knock: 0.0, slow: 0.0, color: [0.70, 0.58, 1.0, 1.0], big: 1.3, style: 3 });
             g.charge = Some((1usize, 1usize, 0.8));
+            g.player.attack = Some(Attack { kind: 8, t: 0.12, dur: 1e9, hit_t: 1e9, hit_done: false });
             g.update(0.016);
         }
         // Optional "fx" argument: start a sword swing so the trail, burst and ring show in the frame.
@@ -593,7 +626,7 @@ fn main() {
     let _ = (sky_len, alpha.len());
 
     // HUD over the world (skipped in model showcase frames)
-    let showcase = std::env::args().nth(1).map(|m| m.starts_with("models") || m.starts_with("mobs")).unwrap_or(false);
+    let showcase = std::env::args().nth(1).map(|m| m.starts_with("models") || m.starts_with("mobs") || m.starts_with("casts") || m.starts_with("poses")).unwrap_or(false);
     if !showcase {
         let mut hud = UiBatch::new();
         g.build_ui(&mut hud);
@@ -764,6 +797,110 @@ fn setup_showcase(g: &mut Game, mode: &str, px: f32, pz: f32) {
             dist = 6.6;
             pitch = 0.15;
             yaw = 0.0;
+        }
+        "casts" => {
+            // Row of the new ground cast visuals with a fire charge sigil on the caster.
+            g.player.pos = V3::new(px, gy(px, pz) + 0.05, pz);
+            g.player.yaw = 0.0;
+            g.player.attack = Some(Attack { kind: 8, t: 0.12, dur: 1e9, hit_t: 1e9, hit_done: false });
+            g.charge = Some((0usize, 0usize, 0.85));
+            g.time = 3.0;
+            {
+                let mut add = |kind: u8, x: f32, z: f32, t: f32, life: f32, color: [f32; 4], m: f32| {
+                    let wx = px + x;
+                    let wz = pz + z;
+                    g.magic_fx.push(MagicFx { kind, pos: V3::new(wx, gy(wx, wz) + 0.06, wz), t, life, color, m });
+                };
+                add(4, -8.8, 4.5, 0.34, 1.0, [0.85, 0.68, 0.42, 1.0], 4.2);  // stone spikes
+                add(5, -2.9, 4.5, 0.34, 0.95, [0.70, 0.92, 1.0, 1.0], 4.2); // ice crystals
+                add(7, 2.9, 4.5, 0.28, 0.80, [1.0, 0.52, 0.18, 1.0], 4.2);  // flame pillars
+                add(8, 8.8, 4.5, 0.26, 0.80, [1.0, 0.78, 0.36, 1.0], 4.4);  // ground cracks
+                add(6, 0.0, 12.5, 0.48, 1.25, [0.74, 0.62, 1.0, 1.0], 4.4); // cyclone
+            }
+            target = V3::new(px, gy(px, pz) + 1.8, pz + 5.5);
+            dist = 19.0;
+            pitch = 0.36;
+            yaw = 0.0;
+        }
+        "casts2" => {
+            // Sky rift, sky bolt, doom hole and the four cast bodies in flight.
+            g.player.pos = V3::new(px, gy(px, pz) + 0.05, pz);
+            g.player.yaw = 0.0;
+            g.time = 3.0;
+            {
+                let mut add = |kind: u8, x: f32, z: f32, t: f32, life: f32, color: [f32; 4], m: f32| {
+                    let wx = px + x;
+                    let wz = pz + z;
+                    g.magic_fx.push(MagicFx { kind, pos: V3::new(wx, gy(wx, wz) + 0.06, wz), t, life, color, m });
+                };
+                add(9, 0.0, 10.0, 1.1, 2.9, [1.0, 0.42, 0.16, 1.0], 2.8);    // fire sky rift
+                add(3, -9.0, 8.0, 0.10, 0.50, [0.78, 0.66, 1.0, 1.0], 11.0); // sky bolt
+                add(1, 9.5, 7.5, 0.35, 1.6, [0.35, 0.18, 0.62, 1.0], 1.7);   // doom hole
+            }
+            {
+                let mut boom = |style: u8, x: f32, z: f32, t: f32, radius: f32, color: [f32; 4], big: f32| {
+                    let wx = px + x;
+                    let wz = pz + z;
+                    g.booms.push(Boom { pos: V3::new(wx, gy(wx, wz) + 0.18, wz), t, radius, dmg: 0.0, knock: 0.0, slow: 0.0, color, big, style });
+                };
+                boom(1, -9.5, 6.0, 0.17, 3.0, [1.0, 0.45, 0.2, 1.0], 1.2);   // fireball
+                boom(2, -3.2, 6.5, 0.21, 2.8, [0.45, 0.82, 1.0, 1.0], 1.0);  // ice orb
+                boom(3, 3.2, 6.5, 0.13, 2.8, [0.70, 0.58, 1.0, 1.0], 1.2);   // thunder ball
+                boom(4, 9.5, 6.0, 0.15, 3.2, [1.0, 0.78, 0.36, 1.0], 1.6);   // golden fist
+            }
+            target = V3::new(px, gy(px, pz) + 4.0, pz + 6.0);
+            dist = 25.0;
+            pitch = 0.34;
+            yaw = 0.0;
+        }
+        "casts3" => {
+            // Super set pieces: sky rift, sky bolt and Doom hole.
+            g.player.pos = V3::new(px, gy(px, pz) + 0.05, pz);
+            g.player.yaw = 0.0;
+            g.time = 3.0;
+            {
+                let mut add = |kind: u8, x: f32, z: f32, t: f32, life: f32, color: [f32; 4], m: f32| {
+                    let wx = px + x;
+                    let wz = pz + z;
+                    g.magic_fx.push(MagicFx { kind, pos: V3::new(wx, gy(wx, wz) + 0.06, wz), t, life, color, m });
+                };
+                add(9, 0.0, 9.0, 1.1, 2.9, [1.0, 0.42, 0.16, 1.0], 2.8);    // fire sky rift
+                add(3, 9.0, 7.0, 0.10, 0.50, [0.78, 0.66, 1.0, 1.0], 11.0); // sky bolt
+                add(1, -9.0, 7.0, 0.35, 1.6, [0.35, 0.18, 0.62, 1.0], 1.7); // doom hole
+            }
+            target = V3::new(px, gy(px, pz) + 5.0, pz + 7.0);
+            dist = 30.0;
+            pitch = 0.30;
+            yaw = 0.0;
+        }
+        "poses" => {
+            // Instant cast pose (attack kind 11).
+            g.player.yaw = pi;
+            g.player.attack = Some(Attack { kind: 11, t: 0.21, dur: 0.42, hit_t: 1e9, hit_done: true });
+            target = V3::new(px, gy(px, pz) + 1.10, pz + 0.2);
+            dist = 5.0;
+            pitch = 0.05;
+            yaw = 0.0;
+        }
+        "poses2" => {
+            // Super cast pose (attack kind 10).
+            g.player.yaw = pi;
+            g.player.attack = Some(Attack { kind: 10, t: 0.75, dur: 1.5, hit_t: 1e9, hit_done: true });
+            target = V3::new(px, gy(px, pz) + 1.15, pz + 0.2);
+            dist = 5.2;
+            pitch = 0.05;
+            yaw = 0.0;
+        }
+        "poses3" => {
+            // Titan Charge rush pose.
+            g.player.yaw = pi;
+            g.player.rush_t = 0.5;
+            g.player.anim_t = 0.07;
+            g.player.vel = V3::new(0.0, 0.0, -12.0);
+            target = V3::new(px, gy(px, pz) + 1.05, pz + 1.0);
+            dist = 6.4;
+            pitch = 0.08;
+            yaw = 0.35;
         }
         _ => {}
     }

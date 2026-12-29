@@ -1,0 +1,663 @@
+{
+  "meta": {
+    "app": "Freebuff sprite sheet generator",
+    "image": "fantasy-rpg-ui-sprite-sheet.png",
+    "format": "RGBA8888",
+    "size": {
+      "w": 2400,
+      "h": 3720
+    },
+    "scale": "1",
+    "layout": "Categorized presentation sheet; frame bounds give each button on the sheet"
+  },
+  "frames": {
+    "btn_jump.png": {
+      "frame": {
+        "x": 96,
+        "y": 376,
+        "w": 384,
+        "h": 384
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 384,
+        "h": 384
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "action",
+      "label": "JUMP",
+      "file": "buttons/btn_jump.png"
+    },
+    "btn_run.png": {
+      "frame": {
+        "x": 552,
+        "y": 376,
+        "w": 384,
+        "h": 384
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 384,
+        "h": 384
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "action",
+      "label": "WALK / RUN",
+      "file": "buttons/btn_run.png"
+    },
+    "btn_attack.png": {
+      "frame": {
+        "x": 1008,
+        "y": 376,
+        "w": 384,
+        "h": 384
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 384,
+        "h": 384
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "action",
+      "label": "ATTACK",
+      "file": "buttons/btn_attack.png"
+    },
+    "btn_heal.png": {
+      "frame": {
+        "x": 1464,
+        "y": 376,
+        "w": 384,
+        "h": 384
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 384,
+        "h": 384
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "action",
+      "label": "HEAL / CURE",
+      "file": "buttons/btn_heal.png"
+    },
+    "btn_teleport.png": {
+      "frame": {
+        "x": 1920,
+        "y": 376,
+        "w": 384,
+        "h": 384
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 384,
+        "h": 384
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "action",
+      "label": "TELEPORT",
+      "file": "buttons/btn_teleport.png"
+    },
+    "skill_fire.png": {
+      "frame": {
+        "x": 173,
+        "y": 1006,
+        "w": 344,
+        "h": 344
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 344,
+        "h": 344
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "element",
+      "label": "FIRE",
+      "file": "buttons/skill_fire.png"
+    },
+    "skill_water.png": {
+      "frame": {
+        "x": 743,
+        "y": 1006,
+        "w": 344,
+        "h": 344
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 344,
+        "h": 344
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "element",
+      "label": "WATER",
+      "file": "buttons/skill_water.png"
+    },
+    "skill_earth.png": {
+      "frame": {
+        "x": 1313,
+        "y": 1006,
+        "w": 344,
+        "h": 344
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 344,
+        "h": 344
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "element",
+      "label": "EARTH",
+      "file": "buttons/skill_earth.png"
+    },
+    "skill_air.png": {
+      "frame": {
+        "x": 1883,
+        "y": 1006,
+        "w": 344,
+        "h": 344
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 344,
+        "h": 344
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "element",
+      "label": "AIR / WIND",
+      "file": "buttons/skill_air.png"
+    },
+    "skill_ice.png": {
+      "frame": {
+        "x": 173,
+        "y": 1450,
+        "w": 344,
+        "h": 344
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 344,
+        "h": 344
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "element",
+      "label": "ICE",
+      "file": "buttons/skill_ice.png"
+    },
+    "skill_lightning.png": {
+      "frame": {
+        "x": 743,
+        "y": 1450,
+        "w": 344,
+        "h": 344
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 344,
+        "h": 344
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "element",
+      "label": "LIGHTNING",
+      "file": "buttons/skill_lightning.png"
+    },
+    "skill_dark.png": {
+      "frame": {
+        "x": 1313,
+        "y": 1450,
+        "w": 344,
+        "h": 344
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 344,
+        "h": 344
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "element",
+      "label": "DARK / SHADOW",
+      "file": "buttons/skill_dark.png"
+    },
+    "skill_light.png": {
+      "frame": {
+        "x": 1883,
+        "y": 1450,
+        "w": 344,
+        "h": 344
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 344,
+        "h": 344
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "element",
+      "label": "LIGHT / HOLY",
+      "file": "buttons/skill_light.png"
+    },
+    "menu_pause.png": {
+      "frame": {
+        "x": 130,
+        "y": 1965,
+        "w": 1000,
+        "h": 250
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 1000,
+        "h": 250
+      },
+      "sourceSize": {
+        "w": 1024,
+        "h": 256
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "menu",
+      "label": "PAUSE",
+      "file": "buttons/menu_pause.png"
+    },
+    "menu_resume.png": {
+      "frame": {
+        "x": 1270,
+        "y": 1965,
+        "w": 1000,
+        "h": 250
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 1000,
+        "h": 250
+      },
+      "sourceSize": {
+        "w": 1024,
+        "h": 256
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "menu",
+      "label": "RESUME",
+      "file": "buttons/menu_resume.png"
+    },
+    "menu_options.png": {
+      "frame": {
+        "x": 130,
+        "y": 2219,
+        "w": 1000,
+        "h": 250
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 1000,
+        "h": 250
+      },
+      "sourceSize": {
+        "w": 1024,
+        "h": 256
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "menu",
+      "label": "OPTIONS",
+      "file": "buttons/menu_options.png"
+    },
+    "menu_restart.png": {
+      "frame": {
+        "x": 1270,
+        "y": 2219,
+        "w": 1000,
+        "h": 250
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 1000,
+        "h": 250
+      },
+      "sourceSize": {
+        "w": 1024,
+        "h": 256
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "menu",
+      "label": "RESTART",
+      "file": "buttons/menu_restart.png"
+    },
+    "menu_main_menu.png": {
+      "frame": {
+        "x": 130,
+        "y": 2473,
+        "w": 1000,
+        "h": 250
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 1000,
+        "h": 250
+      },
+      "sourceSize": {
+        "w": 1024,
+        "h": 256
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "menu",
+      "label": "MENU",
+      "file": "buttons/menu_main_menu.png"
+    },
+    "menu_quit.png": {
+      "frame": {
+        "x": 1270,
+        "y": 2473,
+        "w": 1000,
+        "h": 250
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 1000,
+        "h": 250
+      },
+      "sourceSize": {
+        "w": 1024,
+        "h": 256
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "menu",
+      "label": "QUIT",
+      "file": "buttons/menu_quit.png"
+    },
+    "menu_settings.png": {
+      "frame": {
+        "x": 130,
+        "y": 2727,
+        "w": 1000,
+        "h": 250
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 1000,
+        "h": 250
+      },
+      "sourceSize": {
+        "w": 1024,
+        "h": 256
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "menu",
+      "label": "SETTINGS",
+      "file": "buttons/menu_settings.png"
+    },
+    "menu_shop.png": {
+      "frame": {
+        "x": 1270,
+        "y": 2727,
+        "w": 1000,
+        "h": 250
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 1000,
+        "h": 250
+      },
+      "sourceSize": {
+        "w": 1024,
+        "h": 256
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "menu",
+      "label": "SHOP",
+      "file": "buttons/menu_shop.png"
+    },
+    "template_circle.png": {
+      "frame": {
+        "x": 260,
+        "y": 3102,
+        "w": 360,
+        "h": 360
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 360,
+        "h": 360
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "template",
+      "label": "BLANK CIRCLE",
+      "file": "buttons/template_circle.png"
+    },
+    "template_rect.png": {
+      "frame": {
+        "x": 850,
+        "y": 3192,
+        "w": 700,
+        "h": 175
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 700,
+        "h": 175
+      },
+      "sourceSize": {
+        "w": 1024,
+        "h": 256
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "template",
+      "label": "BLANK RECTANGLE",
+      "file": "buttons/template_rect.png"
+    },
+    "template_square.png": {
+      "frame": {
+        "x": 1770,
+        "y": 3090,
+        "w": 380,
+        "h": 380
+      },
+      "rotated": false,
+      "trimmed": false,
+      "spriteSourceSize": {
+        "x": 0,
+        "y": 0,
+        "w": 380,
+        "h": 380
+      },
+      "sourceSize": {
+        "w": 512,
+        "h": 512
+      },
+      "pivot": {
+        "x": 0.5,
+        "y": 0.5
+      },
+      "category": "template",
+      "label": "BLANK SQUARE",
+      "file": "buttons/template_square.png"
+    }
+  }
+}
